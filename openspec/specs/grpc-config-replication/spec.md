@@ -2,19 +2,19 @@
 
 ## Purpose
 
-Control plane pushes configuration (routes, clusters, certificates) to data planes via gRPC bidirectional streaming, filtered per connection by the data plane's bound node.
+Control plane pushes configuration (routes, clusters, certificates) to data planes via gRPC bidirectional streaming, filtered per connection by the data plane's declared node.
 
 ## Requirements
 ### Requirement: Data plane receives config updates via gRPC bidirectional stream
 
 The control plane SHALL expose a gRPC `ConfigReplication` service with a `ReplicateConfig` bidirectional streaming RPC. The data plane SHALL connect to this RPC at startup with a `ConfigSubscription` message containing its instance ID and current config version. The data plane MUST NOT access the database directly for configuration.
 
-The control plane SHALL resolve the connected data plane's bound node and SHALL assemble the `ConfigSnapshot` per connection:
+The control plane SHALL resolve the connected data plane's declared node (from `ConfigSubscription.node_id`; three states, see `in-memory-instance-store`) and SHALL assemble the `ConfigSnapshot` per connection:
 
-- routes bound to a Cloudflare tunnel SHALL be included for every data plane that is bound to a node (tunnel ingress backhauls to data planes);
-- routes bound to `node:<N>` SHALL be included only when `N` equals the data plane's bound node;
-- a data plane without a bound node SHALL receive **no config at all** — the control plane SHALL NOT send a `ConfigSnapshot` on registration, and SHALL skip it during broadcasts;
-- when a data plane is unbound, the control plane SHALL push an empty snapshot (no routes, no certificates) to clear previously installed rules;
+- routes bound to a Cloudflare tunnel SHALL be included for every data plane whose declared node resolves to an existing node (tunnel ingress backhauls to data planes);
+- routes bound to `node:<N>` SHALL be included only when `N` equals the data plane's resolved node;
+- a data plane with no declaration, or declaring an unknown node, SHALL receive **no config at all** — the control plane SHALL NOT send a `ConfigSnapshot` on registration, and SHALL skip it during broadcasts;
+- when a data plane's declaration changes to unknown/undeclared (e.g. its node was deleted), the control plane SHALL push an empty snapshot (no routes, no certificates) to clear previously installed rules;
 - certificates SHALL be filtered to domains referenced by the included routes (same wildcard matching rule as the data plane SNI selector); an empty snapshot carries no certificates.
 
 Clusters SHALL be included unchanged.
@@ -27,23 +27,28 @@ Snapshot routes SHALL be produced by a shared rule compiler (`DataPlaneRuleCompi
 
 #### Scenario: Data plane receives filtered config on connect
 
-- **WHEN** a data plane bound to node `华东` connects to `ConfigReplication.ReplicateConfig`
+- **WHEN** a data plane declaring node `华东` (existing) connects to `ConfigReplication.ReplicateConfig`
 - **THEN** the control plane sends a `ConfigSnapshot` containing all tunnel-bound routes plus `node:华东` routes, and certificates for the referenced domains only
 
-#### Scenario: Unbound data plane receives no config on connect
+#### Scenario: Undeclared data plane receives no config on connect
 
-- **WHEN** a data plane without a bound node connects
+- **WHEN** a data plane without a `node_id` declaration connects
 - **THEN** the control plane SHALL NOT send any `ConfigSnapshot` on registration
 
-#### Scenario: Binding change pushes a new snapshot
+#### Scenario: Unknown declared node receives no config on connect
 
-- **WHEN** an instance is bound to a node via `PUT /api/instances/{id}/node`
-- **THEN** the control plane SHALL push a snapshot assembled for that node if the instance is connected
+- **WHEN** a data plane declares `node_id: "ghost"` that matches no existing node
+- **THEN** the control plane SHALL NOT send any `ConfigSnapshot` on registration (tunnel routes SHALL NOT leak)
 
-#### Scenario: Unbinding pushes an empty snapshot
+#### Scenario: Declaration resolution pushes a new snapshot
 
-- **WHEN** an instance is unbound via `PUT /api/instances/{id}/node` with `null`
-- **THEN** the control plane SHALL push an empty snapshot (no routes, no certificates) to the connected instance
+- **WHEN** an instance connects declaring an existing node
+- **THEN** the control plane SHALL push a snapshot assembled for that node
+
+#### Scenario: Node deletion pushes an empty snapshot
+
+- **WHEN** a node is deleted and instances declaring it are connected
+- **THEN** the control plane SHALL push an empty snapshot (no routes, no certificates) to each connected instance
 
 #### Scenario: Config change pushes per-connection snapshots
 
@@ -106,7 +111,7 @@ The `ConfigSnapshot` message SHALL include a `checksum` field computed from the 
 
 ### Requirement: Subscription carries agent self-description
 
-The `ConfigSubscription` SHALL carry agent self-description fields `name`, `version`, and `listener_addresses` (proto fields appended with new numbers; older data planes leave them empty). The control plane SHALL use these values when registering the instance and SHALL derive the instance IP from the gRPC connection peer. Empty `name` SHALL fall back to `DataPlane-{id prefix}`; empty `version` SHALL fall back to `unknown`.
+The `ConfigSubscription` SHALL carry agent self-description fields `name`, `version`, `listener_addresses`, and `node_id` (proto fields appended with new numbers; older data planes leave them empty). The control plane SHALL use these values when registering the instance and SHALL derive the instance IP from the gRPC connection peer. Empty `name` SHALL fall back to `DataPlane-{id prefix}`; empty `version` SHALL fall back to `unknown`. `node_id` is the agent's node declaration; the control plane SHALL resolve it to an existing node per `in-memory-instance-store` (undeclared/unknown → no config pushed).
 
 #### Scenario: Instance registered with subscription self-description
 

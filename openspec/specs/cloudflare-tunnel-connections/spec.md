@@ -6,19 +6,19 @@
 ## Requirements
 ### Requirement: 路由 SHALL 通过 ConnectionId 选择接入通道
 
-`RouteConfig.ConnectionId` SHALL 取值为 `local`（内置数据面，`ConnectionIds.Local` 常量）或某个 Cloudflare 隧道 ID。空值或空白 SHALL 视为 `local`。新增路由默认 SHALL 为 `local`，现有路由在升级迁移后 SHALL 保持 `local`，数据面（YARP）SHALL 忽略该字段、继续处理本地流量。
+`RouteConfig.ConnectionId` SHALL 取值为 `node:<NodeId>`（数据面节点通道，见 `data-plane-nodes`）或某个 Cloudflare 隧道 ID。空值或空白 SHALL 视为 `node:default`。新增路由默认 SHALL 为 `node:default`，存量 `local` 路由在升级迁移后 SHALL 改写为 `node:default`（`local` 通道不再存在）。数据面（YARP）SHALL 忽略该字段、继续处理本地流量。
 
-**ADDED**: `ConnectionId` SHALL 只决定流量从哪里进入，不决定转发规则装在哪个进程。绑定隧道的启用路由 SHALL 同时在隧道 ingress（hostname → 本地数据面回源地址）与数据面转发规则（同一匹配条件 → 后端集群）两处生效；数据面生成规则时 SHALL NOT 按 `ConnectionId` 过滤路由。
+**ADDED**: `ConnectionId` SHALL 只决定流量从哪里进入，不决定转发规则装在哪个进程。绑定隧道的启用路由 SHALL 同时在隧道 ingress（hostname → 本地数据面回源地址）与数据面转发规则（同一匹配条件 → 后端集群）两处生效；数据面生成规则时 SHALL NOT 按隧道 `ConnectionId` 过滤路由（节点通道按 `node:` 过滤，见 `grpc-config-replication`）。
 
-#### Scenario: 新建路由默认走本地数据面
+#### Scenario: 新建路由默认走默认节点
 
 - **WHEN** 用户在路由表单中不修改接入通道
-- **THEN** 保存的 `ConnectionId` 为 `local`，路由照常发布到数据面
+- **THEN** 保存的 `ConnectionId` 为 `node:default`，路由照常发布到声明默认节点的数据面
 
-#### Scenario: 历史路由升级后仍走本地
+#### Scenario: 历史路由升级后仍走本地数据面
 
-- **WHEN** 数据库升级应用 `AddRouteConnectionId` 迁移
-- **THEN** 已有路由的 `ConnectionId` SHALL 为 `local`，行为与升级前一致
+- **WHEN** 数据库升级应用接入通道改写迁移
+- **THEN** 已有 `local` 路由的 `ConnectionId` SHALL 为 `node:default`，行为与升级前一致
 
 #### Scenario: 绑定隧道的启用路由同时产出数据面规则
 
@@ -67,7 +67,7 @@ Cloudflare 接入配置（API Token、AccountId、请求超时）SHALL 在「设
 
 ### Requirement: 发布到隧道的路由 SHALL 强制配置匹配域名
 
-`ConnectionId` 非 `local` 的路由 SHALL 必须配置 `match.host`，且该 host SHALL 通过域名语法校验（支持 `*.` 通配符，拒绝 scheme、路径、端口）。保存时后端 SHALL 校验隧道在 Cloudflare 上存在，且同一 host 不得绑定到不同隧道。
+`ConnectionId` 为隧道 ID 的路由 SHALL 必须配置 `match.host`，且该 host SHALL 通过域名语法校验（支持 `*.` 通配符，拒绝 scheme、路径、端口）。保存时后端 SHALL 校验隧道在 Cloudflare 上存在，且同一 host 不得绑定到不同隧道。
 
 #### Scenario: 隧道路由缺少匹配域名
 
@@ -100,7 +100,7 @@ Cloudflare 接入配置（API Token、AccountId、请求超时）SHALL 在「设
 
 #### Scenario: 解除绑定后移除陈旧托管规则
 
-- **WHEN** 路由「api」改回 `local` 或删除，重新对账 T
+- **WHEN** 路由「api」改回节点通道（`node:*`）或删除，重新对账 T
 - **THEN** T 的 ingress 中指向网关 origin 且 host 为 `api.example.com` 的规则 SHALL 被移除
 
 #### Scenario: 路由停用后摘除指向外部地址的规则
@@ -123,6 +123,20 @@ Cloudflare 接入配置（API Token、AccountId、请求超时）SHALL 在「设
 
 - **WHEN** 隧道 ingress 末尾已存在 `http://fallback.example` 兜底规则
 - **THEN** 对账 SHALL 保留该兜底内容，不覆盖为 `http_status:404`
+
+### Requirement: 单隧道对账 SHALL 读并行、写串行
+
+单次隧道对账的读取（隧道详情、配置、zone 列表、各域名 DNS 记录）SHALL 并行发起以减少往返；写入（ingress PUT、CNAME 创建/删除）SHALL 串行执行并保证报告顺序确定。多个隧道的对账之间 SHALL 保持串行（按调用顺序），以保证同一主机名在隧道间移交时先删除旧隧道规则、再创建新隧道规则。
+
+#### Scenario: 单隧道对账读取并行
+
+- **WHEN** 对账隧道 T，T 的配置、详情、zone 列表与若干域名 DNS 记录需要读取
+- **THEN** 这些读取 SHALL 并发发起，而不是逐个等待
+
+#### Scenario: 多隧道对账保持串行
+
+- **WHEN** 一次发布涉及隧道 T1 → T2 的主机名移交
+- **THEN** T1 的对账（含 DNS 删除）SHALL 在 T2 的对账（含 DNS 创建）之前完成，移交过程不产生域名无记录窗口
 
 ### Requirement: 隧道详情 SHALL 说明生效回源地址及其来源
 
@@ -159,7 +173,7 @@ Cloudflare 接入配置（API Token、AccountId、请求超时）SHALL 在「设
 
 ### Requirement: 路由保存 SHALL 与发布解耦并尽力而为
 
-路由保存到本地数据库 SHALL 始终成功（校验通过时）；对 Cloudflare 的发布 SHALL 为同步尽力而为：成功后返回 `RouteSaveResponse.Publish` 包含结果，失败时把错误/冲突收集进 `Publish` 而非使路由保存失败。隧道详情页 SHALL 提供「重对账」以重试。
+路由保存到本地数据库 SHALL 始终成功（校验通过时）；对 Cloudflare 的发布 SHALL 为同步尽力而为：成功后返回 `RouteSaveResponse.Publish` 包含结果，失败时把错误/冲突收集进 `Publish` 而非使路由保存失败。隧道详情页 SHALL 提供「重对账」以重试。前端表单 SHALL 在保存期间禁用提交按钮并显示保存中状态；保存失败时 SHALL 在表单内显示错误（表单保持打开、已填内容不丢失）；发布存在冲突或失败时 SHALL 在表单内显示结果面板（路由已保存），用户修正后可重新保存或前往「接入通道」页手动对账。
 
 #### Scenario: Cloudflare 发布失败不阻断路由保存
 
@@ -172,6 +186,17 @@ Cloudflare 接入配置（API Token、AccountId、请求超时）SHALL 在「设
 - **WHEN** 保存隧道路由且对账创建了新 CNAME
 - **THEN** 响应 SHALL 列出 `DnsCreated`，前端 SHALL 成功提示包含新增域名
 
+#### Scenario: 发布冲突显示结果面板且不关闭表单
+
+- **WHEN** 保存隧道路由且对账报告 CNAME 冲突（`Conflicts` 非空）或发布失败
+- **THEN** 前端 SHALL 保持表单打开，显示结果面板（冲突域名列表 / 失败说明与 dnsCreated/dnsDeleted 汇总），并给出「修正后重新保存，或在接入通道页手动对账」提示
+- **AND** 路由本身已保存，列表 SHALL 已刷新
+
+#### Scenario: 保存失败显示错误且保留输入
+
+- **WHEN** 保存请求失败（校验 400 或网络/服务错误）
+- **THEN** 前端 SHALL 在表单内显示「保存失败」与错误消息，表单保持打开且用户输入不丢失
+
 ### Requirement: 隧道流量 SHALL 不会被数据面重定向成 HTTPS 循环
 
 数据面 SHALL 继续通过 X-Forwarded-Proto 识别隧道回源的 HTTPS 请求：cloudflared 回源携带 `X-Forwarded-Proto: https`，HttpsRedirect 策略据此 SHALL 不触发 308 重定向，从而避免隧道流量重定向循环。此行为依赖既有 ForwardedHeaders 顺序，本需求不新增数据面代码。
@@ -181,14 +206,14 @@ Cloudflare 接入配置（API Token、AccountId、请求超时）SHALL 在「设
 - **WHEN** cloudflared 以 `X-Forwarded-Proto: https` 向数据面回源
 - **THEN** 请求 SHALL 被正常代理，不返回 `308`
 
-### Requirement: 接入通道列表 SHALL 汇总本地与隧道
+### Requirement: 接入通道列表 SHALL 汇总节点与隧道
 
-`GET /api/connections` SHALL 返回 `local` 连接与全部 Cloudflare 隧道（含状态），供路由表单选择通道与接入通道页面展示。Cloudflare 不可用时该接口 SHALL 仍返回 `local` 而不是整体失败。
+`GET /api/connections` SHALL 返回数据面节点通道与全部 Cloudflare 隧道（含状态），供路由表单选择通道与接入通道页面展示。Cloudflare 不可用时该接口 SHALL 仍返回节点通道而不是整体失败。
 
-#### Scenario: Cloudflare 不可用时仍可选本地
+#### Scenario: Cloudflare 不可用时仍可选节点通道
 
 - **WHEN** Cloudflare 凭据缺失或 API 故障
-- **THEN** `GET /api/connections` SHALL 返回 `local` 连接（隧道列表为空或忽略），路由表单 SHALL 仍可保存本地路由
+- **THEN** `GET /api/connections` SHALL 返回节点通道（隧道列表为空或忽略），路由表单 SHALL 仍可保存节点通道路由
 
 ### Requirement: 隧道接入模式 SHALL 在控制台说明其转发链路
 

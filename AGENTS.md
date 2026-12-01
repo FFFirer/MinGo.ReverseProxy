@@ -133,3 +133,25 @@ cd frontend/min-go-console && pnpm build
 
 已知坑：
 - CertManager 状态枚举为 `Pending/Active/Expiring/Expired/Failed`（`ExternalApiController` 返回 `Status.ToString()`）；CP 侧恢复逻辑按字符串匹配，CertManager 新增状态会落入「重新申请」兜底分支。
+
+## 实例节点声明 + 路由保存优化（2026-12-02）
+
+用户需求：重启后实例丢失节点绑定；路由保存同步等待过长。两个 openspec 变更（已归档）：`openspec/changes/archive/2026-12-01-agent-declared-node-binding/` 与 `openspec/changes/archive/2026-12-01-route-save-publish-optimization/`。
+
+关键决策：
+- **声明取代绑定**：实例归属节点改为 Agent 侧配置 `Agent:NodeId`，每次订阅随 `ConfigSubscription.node_id`（proto 字段 7）上报，CP 解析三态（未声明/已解析/未知节点）；控制面只收集，不做绑定写操作。`InstanceNodeAssignments` 表、`PUT /api/instances/{id}/node`、行内下拉与 NodeSelectModal 全部移除（迁移 `20261201165217_DropInstanceNodeAssignments`）。声明不落库，CP/DP 重启即恢复。
+- **三态决策纯函数**：`NodeDeclarationResolver`（Core/Models）锁定契约——未知节点时 `ConnectionNodeId` 必须为 null（连接保持空 NodeId），否则 `DataPlaneRuleCompiler.Compile(routes, targetNodeId)` 会把隧道路由漏推给 fail-closed 实例（修复了初版实现的真实泄漏：日志说 no config pushed，实际照推了快照）。
+- **实例列表聚合口径**：`GET /api/data-plane-nodes` 的 instanceCount/onlineCount 按实例内存态声明的 `NodeId` 聚合；未知声明（ghost）不落任何节点行、未声明不计数。实例页节点列三态徽标：未声明（灰）/节点名（默认节点加「默认」badge）/节点不存在（danger），筛选含「未声明」。
+- **路由保存提速**：`CloudflareSyncService.ReconcileTunnelAsync` 读并行（隧道详情/配置/zones/各主机 DNS 用 `Task.WhenAll`）、写串行（ingress PUT、CNAME 增删），报告顺序确定；双隧道对账保持串行（DNS 移交顺序：旧隧道删除必须在新隧道创建前，并行会产生域名无记录窗口）。
+- **表单保存状态机**：`handleSave` 只做 API + 列表刷新（可复用）；`RouteFormModal` 内 `saving/saveError/publishResult` 信号——保存中禁用按钮与遮罩关闭；失败显示红色「保存失败」面板且表单保持打开、输入不丢；发布冲突/失败显示琥珀色结果面板（路由已保存 + 冲突清单 + dnsCreated/dnsDeleted + 「修正后重新保存，或在接入通道页手动对账」）。
+
+验证状态（2026-12-02 本机实测）：
+- `dotnet build MinGo.ReverseProxy.slnx`：PASS，0 错误。
+- 全量单测 `dotnet test`：PASS，527/527（Core 224 + CP 157 + DP 146；新增 NodeDeclarationResolver 8 例 + DataPlaneNodes 聚合 2 例）。
+- 前端 `pnpm build`：PASS。
+- 浏览器实测（PASS，Production 环境 + gateway.db + 真实 DP 进程）：ghost 声明 → 实例页「节点不存在」danger 徽标 + CP 日志 "declared unknown node … no config pushed" 且无 "Sent full config snapshot"（泄漏修复实证）；default 声明 → 「默认节点」徽标 + CP 推全量快照 + DP 日志收到规则；路由保存成功自动关窗、重复键前端预检、停 CP 保存 → 红色「保存失败」面板且表单保持打开。
+- 测试数据已清理（verify-route 已删、进程已停）。
+
+已知坑：
+- gRPC 服务文件引入 `using MinGo.Core.Models;` 会与 `MinGo.DataPlane.Grpc` 的 ClusterConfig/DestinationConfig/RouteConfig 冲突（CS0104），沿用文件既有类型别名模式解决。
+- 未做双节点数据面实测（需真实远端环境）；`Agent:NodeId` 为 DP 新增配置键，老数据面留空即未声明（fail-closed）。
