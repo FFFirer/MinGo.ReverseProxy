@@ -3,6 +3,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using MinGo.Application.Services;
+using MinGo.Core.Interfaces;
 
 namespace MinGo.Application.Workers;
 
@@ -52,6 +53,15 @@ public class CertificateEnrollmentSyncWorker : BackgroundService
     {
         using var scope = _scopeFactory.CreateScope();
         var service = scope.ServiceProvider.GetRequiredService<CertificateEnrollmentService>();
+
+        // 设置守卫：未启用/未配置时跳过整轮，避免同步客户端把全部登记误标为 Failed
+        var settings = scope.ServiceProvider.GetRequiredService<ICertManagerSettingsService>();
+        var current = await settings.GetAsync();
+        if (!current.Enabled || !current.Configured)
+        {
+            _logger.LogDebug("CertManager 未启用或未配置，跳过证书接入对账");
+            return;
+        }
 
         var enrollments = await service.ListAsync();
         var enabled = enrollments.Where(e => e.Enabled).ToList();

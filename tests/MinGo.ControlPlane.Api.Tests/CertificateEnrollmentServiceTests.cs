@@ -190,14 +190,205 @@ public class CertificateEnrollmentServiceTests
     }
 
     [Fact]
-    public async Task Sync_NoCertificateAvailable_ReturnsFalse()
+    public async Task Sync_UnrequestedWithoutCertificate_ReRequestsAndGoesPending()
     {
-        _store.Setup(s => s.GetByIdAsync("enroll-1")).ReturnsAsync(Enrollment);
+        var enrollment = new CertificateEnrollmentDto
+        {
+            Id = "enroll-1",
+            Domain = "example.com",
+            State = CertificateEnrollmentState.Unrequested,
+        };
+        var externalId = Guid.Parse("33333333-3333-3333-3333-333333333333");
+        _store.Setup(s => s.GetByIdAsync("enroll-1")).ReturnsAsync(enrollment);
         _client.Setup(c => c.DownloadPfxAsync("example.com", It.IsAny<string>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((byte[]?)null);
+        _client.Setup(c => c.ProbeHasCertificateAsync("example.com", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(false);
+        _client.Setup(c => c.RequestCertificateAsync("example.com", false, false, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(externalId);
 
-        Assert.False(await CreateService().SyncAsync("enroll-1", CancellationToken.None));
-        _store.Verify(s => s.UpdateAsync(It.IsAny<string>(), It.IsAny<CertificateEnrollmentDto>()), Times.Never);
+        var ok = await CreateService().SyncAsync("enroll-1", CancellationToken.None);
+
+        Assert.True(ok);
+        Assert.Equal(CertificateEnrollmentState.Pending, enrollment.State);
+        Assert.Equal(externalId, enrollment.ExternalCertificateId);
+        Assert.Null(enrollment.LastError);
+    }
+
+    [Fact]
+    public async Task Sync_ProbeHitButDownloadNull_ReturnsFalseWithoutRequest()
+    {
+        var enrollment = new CertificateEnrollmentDto
+        {
+            Id = "enroll-1",
+            Domain = "example.com",
+            State = CertificateEnrollmentState.Unrequested,
+        };
+        _store.Setup(s => s.GetByIdAsync("enroll-1")).ReturnsAsync(enrollment);
+        _client.Setup(c => c.DownloadPfxAsync("example.com", It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((byte[]?)null);
+        _client.Setup(c => c.ProbeHasCertificateAsync("example.com", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+
+        var ok = await CreateService().SyncAsync("enroll-1", CancellationToken.None);
+
+        Assert.False(ok);
+        Assert.Equal(CertificateEnrollmentState.Unrequested, enrollment.State);
+        _client.Verify(c => c.RequestCertificateAsync(
+            It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
+
+    // ── SyncAsync 恢复：Failed 状态自愈 ──
+
+    [Fact]
+    public async Task Sync_FailedWithExistingCertificate_ImportsAndSynced()
+    {
+        var failed = new CertificateEnrollmentDto
+        {
+            Id = "enroll-1",
+            Domain = "example.com",
+            State = CertificateEnrollmentState.Failed,
+            LastError = "CertManager ApiKey 无效（401）",
+        };
+        using var pfx = ArrangePfxDownload();
+        _store.Setup(s => s.GetByIdAsync("enroll-1")).ReturnsAsync(failed);
+        _client.Setup(c => c.ProbeHasCertificateAsync("example.com", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+        _apiManagement.Setup(a => a.GetCertificatesAsync()).ReturnsAsync(Array.Empty<CertificateConfig>());
+        _apiManagement.Setup(a => a.CreateCertificateAsync(It.IsAny<CertificateConfig>()))
+            .ReturnsAsync((CertificateConfig c) => c);
+
+        var ok = await CreateService().SyncAsync("enroll-1", CancellationToken.None);
+
+        Assert.True(ok, failed.LastError);
+        Assert.Equal(CertificateEnrollmentState.Synced, failed.State);
+        Assert.Null(failed.LastError);
+        _client.Verify(c => c.RequestCertificateAsync(
+            It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
+
+    [Fact]
+    public async Task Sync_FailedWithoutCertificate_ReRequestsAndGoesPending()
+    {
+        var failed = new CertificateEnrollmentDto
+        {
+            Id = "enroll-1",
+            Domain = "example.com",
+            State = CertificateEnrollmentState.Failed,
+            LastError = "CertManager ApiKey 无效（401）",
+        };
+        var externalId = Guid.Parse("55555555-5555-5555-5555-555555555555");
+        _store.Setup(s => s.GetByIdAsync("enroll-1")).ReturnsAsync(failed);
+        _client.Setup(c => c.DownloadPfxAsync("example.com", It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((byte[]?)null);
+        _client.Setup(c => c.ProbeHasCertificateAsync("example.com", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(false);
+        _client.Setup(c => c.RequestCertificateAsync("example.com", false, false, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(externalId);
+
+        var ok = await CreateService().SyncAsync("enroll-1", CancellationToken.None);
+
+        Assert.True(ok);
+        Assert.Equal(CertificateEnrollmentState.Pending, failed.State);
+        Assert.Equal(externalId, failed.ExternalCertificateId);
+        Assert.Null(failed.LastError);
+    }
+
+    // ── SyncAsync 恢复：Pending 状态按 CertManager 侧推进 ──
+
+    private CertificateEnrollmentDto ArrangePending(Guid externalId) =>
+        new()
+        {
+            Id = "enroll-1",
+            Domain = "example.com",
+            State = CertificateEnrollmentState.Pending,
+            ExternalCertificateId = externalId,
+        };
+
+    [Fact]
+    public async Task Sync_PendingStillProcessing_WaitsWithoutRequest()
+    {
+        var pending = ArrangePending(Guid.Parse("44444444-4444-4444-4444-444444444444"));
+        var externalId = pending.ExternalCertificateId!.Value;
+        _store.Setup(s => s.GetByIdAsync("enroll-1")).ReturnsAsync(pending);
+        _client.Setup(c => c.DownloadPfxAsync("example.com", It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((byte[]?)null);
+        _client.Setup(c => c.GetStatusAsync(externalId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ExternalCertificateStatus(externalId, "example.com",
+                "Pending", "WaitingDnsPropagation", null, null));
+
+        var ok = await CreateService().SyncAsync("enroll-1", CancellationToken.None);
+
+        Assert.False(ok);
+        Assert.Equal(CertificateEnrollmentState.Pending, pending.State);
+        _client.Verify(c => c.RequestCertificateAsync(
+            It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
+
+    [Fact]
+    public async Task Sync_PendingFailedOnCertManager_MarksFailedWithMessage()
+    {
+        var pending = ArrangePending(Guid.Parse("66666666-6666-6666-6666-666666666666"));
+        var externalId = pending.ExternalCertificateId!.Value;
+        _store.Setup(s => s.GetByIdAsync("enroll-1")).ReturnsAsync(pending);
+        _client.Setup(c => c.DownloadPfxAsync("example.com", It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((byte[]?)null);
+        _client.Setup(c => c.GetStatusAsync(externalId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ExternalCertificateStatus(externalId, "example.com",
+                "Failed", "ValidatingChallenge", "DNS 验证失败", null));
+
+        var ok = await CreateService().SyncAsync("enroll-1", CancellationToken.None);
+
+        Assert.False(ok);
+        Assert.Equal(CertificateEnrollmentState.Failed, pending.State);
+        Assert.Contains("DNS 验证失败", pending.LastError);
+        _client.Verify(c => c.RequestCertificateAsync(
+            It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
+
+    [Fact]
+    public async Task Sync_PendingActiveOnCertManager_ImportsAndSynced()
+    {
+        var pending = ArrangePending(Guid.Parse("77777777-7777-7777-7777-777777777777"));
+        var externalId = pending.ExternalCertificateId!.Value;
+        using var pfx = ArrangePfxDownload();
+        _store.Setup(s => s.GetByIdAsync("enroll-1")).ReturnsAsync(pending);
+        _client.Setup(c => c.GetStatusAsync(externalId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ExternalCertificateStatus(externalId, "example.com",
+                "Active", "Completed", null, null));
+        _apiManagement.Setup(a => a.GetCertificatesAsync()).ReturnsAsync(Array.Empty<CertificateConfig>());
+        _apiManagement.Setup(a => a.CreateCertificateAsync(It.IsAny<CertificateConfig>()))
+            .ReturnsAsync((CertificateConfig c) => c);
+
+        var ok = await CreateService().SyncAsync("enroll-1", CancellationToken.None);
+
+        Assert.True(ok, pending.LastError);
+        Assert.Equal(CertificateEnrollmentState.Synced, pending.State);
+        Assert.Null(pending.LastError);
+    }
+
+    [Fact]
+    public async Task Sync_PendingWithMissingRecord_ReRequests()
+    {
+        var pending = ArrangePending(Guid.Parse("88888888-8888-8888-8888-888888888888"));
+        var newExternalId = Guid.Parse("99999999-9999-9999-9999-999999999999");
+        _store.Setup(s => s.GetByIdAsync("enroll-1")).ReturnsAsync(pending);
+        _client.Setup(c => c.DownloadPfxAsync("example.com", It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((byte[]?)null);
+        _client.Setup(c => c.GetStatusAsync(pending.ExternalCertificateId!.Value, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((ExternalCertificateStatus?)null);
+        _client.Setup(c => c.RequestCertificateAsync("example.com", false, false, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(newExternalId);
+
+        var ok = await CreateService().SyncAsync("enroll-1", CancellationToken.None);
+
+        Assert.True(ok);
+        Assert.Equal(CertificateEnrollmentState.Pending, pending.State);
+        Assert.Equal(newExternalId, pending.ExternalCertificateId);
     }
 
     [Fact]
@@ -278,15 +469,27 @@ public class CertificateEnrollmentServiceTests
     public async Task HandleCompleted_KnownDomain_SetsExternalIdAndSyncs()
     {
         var id = Guid.Parse("22222222-2222-2222-2222-222222222222");
-        _store.Setup(s => s.GetByDomainAsync("example.com")).ReturnsAsync(Enrollment);
-        _store.Setup(s => s.GetByIdAsync("enroll-1")).ReturnsAsync(Enrollment);
+        var enrollment = new CertificateEnrollmentDto
+        {
+            Id = "enroll-1",
+            Domain = "example.com",
+            State = CertificateEnrollmentState.Unrequested,
+        };
+        _store.Setup(s => s.GetByDomainAsync("example.com")).ReturnsAsync(enrollment);
+        _store.Setup(s => s.GetByIdAsync("enroll-1")).ReturnsAsync(enrollment);
+        // 探测命中但下载为空：只验证外部 ID 回填，恢复流程不触发重复申请
+        _client.Setup(c => c.ProbeHasCertificateAsync("example.com", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
         _client.Setup(c => c.DownloadPfxAsync("example.com", It.IsAny<string>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((byte[]?)null);
 
         await CreateService().HandleCompletedAsync(id, "Example.COM", CancellationToken.None);
 
-        Assert.Equal(id, Enrollment.ExternalCertificateId);
+        Assert.Equal(id, enrollment.ExternalCertificateId);
         _store.Verify(s => s.UpdateAsync("enroll-1", It.IsAny<CertificateEnrollmentDto>()), Times.Once);
+        _client.Verify(c => c.RequestCertificateAsync(
+            It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()),
+            Times.Never);
     }
 
     [Fact]

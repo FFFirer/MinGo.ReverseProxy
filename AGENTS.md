@@ -112,3 +112,24 @@ cd frontend/min-go-console && pnpm build
 - **openspec 变更名**：CLI 要求以字母开头，日期前缀目录会报 "Change name must start with a letter"。
 - **本地验证前端**：`dotnet build` 不拷前端产物，需手工 `cp -r frontend/min-go-console/dist/. src/MinGo.ControlPlane.Api/wwwroot/`；且静态托管与 SPA 回退只在非 Development 生效（`ASPNETCORE_ENVIRONMENT=Production dotnet run --no-launch-profile`，launchSettings 会覆盖环境变量）。
 - **MinGo.Messaging 消费者作用域风险（7.2 结论：未消除，待核查）**：`CertificateCompleted/FailedEventConsumer` 注入 Scoped `CertificateEnrollmentService`。若库从根容器解析消费者，即为同型 captive dependency；当前 `Messaging:Enabled=false` 未暴露。启用 Messaging 部署前需确认 MinGo.Messaging 是否按消息 `CreateScope` 解析消费者。
+
+## 证书登记状态自愈修复（2026-12-01）
+
+域名登记页「失败/申请中」状态不更新：`SyncAsync` 原只下载 PFX，下载不到就跳过，`Failed`（如 401 临时错误）永不重试申请、`Pending` 依赖事件且从不查询 CertManager 侧状态，导致修好 ApiKey 后状态仍卡死。
+
+关键决策：
+- **恢复流程**（`CertificateEnrollmentService.SyncAsync`，下载不到证书时按状态恢复，事件/对账/手动同步共用）：
+  - `Failed`/`Unrequested` → 先探测（存量证书直接同步，`(DomainName, Thumbprint)` 幂等），探测 404 才重新申请 → `Pending` 并清 `LastError`。
+  - `Pending` → `GetStatusAsync` 按 CertManager 侧状态推进：`Failed` 落 CP 侧 Failed（带 `AcmeStatusMessage`）；`Active/Expiring`（事件丢失场景）直接重试下载导入；`Pending`（仍在处理）不动等下一轮；记录缺失/无 ExternalId → 重新申请。
+  - `Synced/Disabled` 不进入恢复（续期与停用不在同步范围）。
+- **重新申请安全**：CertManager `POST /api/external/certificates` 按域名+泛域去重，已有在途申请会 400 落 LastError；仍在处理中的 `Pending` 显式短路不重复申请。
+- **工作器设置守卫**：`CertificateEnrollmentSyncWorker` 每轮对账前检查 `Enabled && Configured`，否则整轮跳过——原实现在未配置时会经下载 401/NotConfigured 把全部登记误标 Failed。
+- 返回语义不变：`SyncAsync` true=已同步或状态有进展（204 → 前端重拉列表），false=409 带 LastError。
+
+验证状态（2026-12-01 本机实测）：
+- `dotnet build MinGo.ReverseProxy.slnx`：PASS，0 错误。
+- 全量单测 `dotnet test`：PASS，517/517（Core 216 + CP 155 + DP 146；CP 148→155，新增 8 恢复路径用例、改写 1 个旧用例）。
+- 未做浏览器/部署环境验证：需真实 CertManager + 部署环境（真实验证点：修好 ApiKey 后点「手动同步」→ Failed 行变「申请中」→ 签发后每小时对账或再点同步变「已同步」；CertManager 侧签发失败 → 备注显示 `CertManager 签发失败: <AcmeStatusMessage>`）。
+
+已知坑：
+- CertManager 状态枚举为 `Pending/Active/Expiring/Expired/Failed`（`ExternalApiController` 返回 `Status.ToString()`）；CP 侧恢复逻辑按字符串匹配，CertManager 新增状态会落入「重新申请」兜底分支。
