@@ -214,9 +214,9 @@ export interface GatewayInstance {
   errorRequests: number;
   errorRate: number;
   metadata?: Record<string, string>;
-  /** 绑定节点 Id（未绑定为空字符串，不推送配置） */
+  /** 声明的节点 Id（Agent__NodeId；未声明为空字符串，不推送配置） */
   nodeId: string;
-  /** 绑定节点名称（展示用） */
+  /** 声明的节点名称（展示用；节点不存在时为空） */
   nodeName: string;
 }
 

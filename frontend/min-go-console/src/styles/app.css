@@ -80,6 +80,9 @@ html, body {
   .badge-info {
     @apply bg-blue-500/10 text-blue-500;
   }
+  .badge-secondary {
+    @apply bg-gray-500/10 text-gray-500 dark:text-gray-400;
+  }
 
   .btn-icon {
     @apply p-2 rounded-lg text-sm cursor-pointer transition-colors duration-200;

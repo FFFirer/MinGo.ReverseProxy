@@ -15,25 +15,19 @@ namespace MinGo.ControlPlane.Api.Controllers;
 public class InstancesController : ControllerBase
 {
     private readonly IGatewayInstanceService _gatewayInstanceService;
-    private readonly IApiDbService _apiDbService;
     private readonly InstanceConfigQueryService _configQueryService;
     private readonly DataPlaneConnectionManager _connectionManager;
-    private readonly ConfigReplicationService _configReplication;
     private readonly ILogger<InstancesController> _logger;
 
     public InstancesController(
         IGatewayInstanceService gatewayInstanceService,
-        IApiDbService apiDbService,
         InstanceConfigQueryService configQueryService,
         DataPlaneConnectionManager connectionManager,
-        ConfigReplicationService configReplication,
         ILogger<InstancesController> logger)
     {
         _gatewayInstanceService = gatewayInstanceService;
-        _apiDbService = apiDbService;
         _configQueryService = configQueryService;
         _connectionManager = connectionManager;
-        _configReplication = configReplication;
         _logger = logger;
     }
 
@@ -56,50 +50,7 @@ public class InstancesController : ControllerBase
     public async Task<ActionResult<GatewayInstance>> RegisterInstance([FromBody] GatewayInstanceRegisterRequest request)
     {
         var instance = await _gatewayInstanceService.RegisterInstanceAsync(request);
-
-        // 从落库的分配表解析节点归属（控制面重启后分配依然有效）
-        var assignment = await _apiDbService.GetInstanceNodeAsync(instance.InstanceId);
-        if (assignment != null)
-            await _gatewayInstanceService.UpdateInstanceNodeAsync(instance.InstanceId, assignment.NodeId, assignment.NodeName);
-
         return CreatedAtAction(nameof(GetInstance), new { id = instance.InstanceId }, instance);
-    }
-
-    /// <summary>
-    /// 绑定实例到节点（nodeId 为 null 表示解绑）。
-    /// 绑定落库并同步内存态；实例在线时立即按新节点重推快照（解绑推空快照清规则）。
-    /// </summary>
-    [HttpPut("{id}/node")]
-    public async Task<ActionResult<GatewayInstance>> SetInstanceNode(string id, [FromBody] SetInstanceNodeRequest? request)
-    {
-        var instance = await _gatewayInstanceService.GetInstanceAsync(id);
-        if (instance == null)
-            return NotFound(new { message = $"实例 {id} 不存在" });
-
-        var nodeId = string.IsNullOrWhiteSpace(request?.NodeId) ? null : request.NodeId.Trim();
-        string? nodeName = null;
-        if (nodeId != null)
-        {
-            var node = await _apiDbService.GetNodeAsync(nodeId);
-            if (node == null)
-                return BadRequest(new { message = $"节点 {nodeId} 不存在" });
-            nodeName = node.Name;
-        }
-
-        await _apiDbService.SetInstanceNodeAsync(id, nodeId);
-        await _gatewayInstanceService.UpdateInstanceNodeAsync(id, nodeId, nodeName);
-        _connectionManager.SetNode(id, nodeId);
-
-        // 在线实例立即按新节点重推快照（解绑推空快照）；离线实例在下次注册时按新绑定组装
-        await _configReplication.BroadcastConfigToDataPlaneAsync(id);
-
-        var updated = await _gatewayInstanceService.GetInstanceAsync(id);
-        return Ok(updated);
-    }
-
-    public class SetInstanceNodeRequest
-    {
-        public string? NodeId { get; set; }
     }
 
     [HttpPost("heartbeat")]

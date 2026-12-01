@@ -47,11 +47,6 @@ public class AppDbContext : IdentityDbContext<IdentityUser>
     public DbSet<DataPlaneNodeEntity> DataPlaneNodes { get; set; }
 
     /// <summary>
-    /// 实例节点绑定表
-    /// </summary>
-    public DbSet<InstanceNodeAssignmentEntity> InstanceNodeAssignments { get; set; }
-
-    /// <summary>
     /// CertManager 远程接入配置表（单行）
     /// </summary>
     public DbSet<CertManagerSettingsEntity> CertManagerSettings { get; set; }
@@ -86,7 +81,6 @@ public class AppDbContext : IdentityDbContext<IdentityUser>
         builder.ApplyConfiguration(new PortainerInstanceEntityConfiguration());
         builder.ApplyConfiguration(new CloudflareSettingsEntityConfiguration());
         builder.ApplyConfiguration(new DataPlaneNodeEntityConfiguration());
-        builder.ApplyConfiguration(new InstanceNodeAssignmentEntityConfiguration());
         builder.ApplyConfiguration(new CertManagerSettingsEntityConfiguration());
         builder.ApplyConfiguration(new CertificateEnrollmentEntityConfiguration());
     }

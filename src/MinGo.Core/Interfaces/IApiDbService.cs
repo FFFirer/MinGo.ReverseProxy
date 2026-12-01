@@ -132,7 +132,7 @@ public interface IApiDbService
     Task<int> DeleteCertificatesByEnrollmentAsync(string enrollmentId);
 
     /// <summary>
-    /// 获取所有数据面节点（含实例数与引用路由数）
+    /// 获取所有数据面节点（含路由引用数；实例数/在线数由 API 层从内存注册表归集）
     /// </summary>
     Task<IReadOnlyList<DataPlaneNode>> GetNodesAsync();
 
@@ -153,7 +153,7 @@ public interface IApiDbService
 
     /// <summary>
     /// 删除节点。被路由引用时拒绝（Deleted=false 并列出引用路由名）；节点不存在返回 null。
-    /// 删除会同时清除该节点下的实例绑定（实例回到未绑定）。
+    /// 删除后声明该节点的实例转未知态（fail-closed），由 API 层处理。
     /// </summary>
     Task<NodeDeleteResult?> DeleteNodeAsync(string id);
 
@@ -161,16 +161,6 @@ public interface IApiDbService
     /// 幂等确保默认节点（Id=<see cref="ConnectionIds.DefaultNode"/>）存在
     /// </summary>
     Task EnsureDefaultNodeAsync();
-
-    /// <summary>
-    /// 获取实例的节点绑定（未绑定返回 null）
-    /// </summary>
-    Task<InstanceNodeAssignment?> GetInstanceNodeAsync(string instanceId);
-
-    /// <summary>
-    /// 设置实例节点绑定（nodeId 为 null/空白表示解绑）
-    /// </summary>
-    Task SetInstanceNodeAsync(string instanceId, string? nodeId);
 
     /// <summary>
     /// 初始化示例数据

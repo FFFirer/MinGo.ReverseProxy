@@ -71,22 +71,6 @@ public class DataPlaneNodeEntityConfiguration : IEntityTypeConfiguration<DataPla
 }
 
 /// <summary>
-/// 实例节点绑定实体配置（实例 Id 为主键）
-/// </summary>
-public class InstanceNodeAssignmentEntityConfiguration : IEntityTypeConfiguration<InstanceNodeAssignmentEntity>
-{
-    public void Configure(EntityTypeBuilder<InstanceNodeAssignmentEntity> builder)
-    {
-        builder.ToTable("InstanceNodeAssignments");
-        builder.HasKey(e => e.InstanceId);
-        builder.Property(e => e.InstanceId).HasMaxLength(128);
-        builder.HasOne(e => e.Node)
-            .WithMany()
-            .HasForeignKey(e => e.NodeId);
-    }
-}
-
-/// <summary>
 /// Portainer 实例实体配置
 /// </summary>
 public class PortainerInstanceEntityConfiguration : IEntityTypeConfiguration<PortainerInstanceEntity>

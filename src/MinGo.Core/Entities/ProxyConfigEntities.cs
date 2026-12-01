@@ -100,24 +100,12 @@ public class ApiCertificateEntity
 
 /// <summary>
 /// 数据面节点：可管理的接入通道资产。路由按 <c>node:&lt;Id&gt;</c> 引用，
-/// 只有绑定到该节点的实例才会收到对应路由；未绑定实例不推送配置。
+/// 数据面 Agent 通过 <c>Agent:NodeId</c> 声明归属，控制面连接时收集声明并据此下发节点路由。
 /// </summary>
 public class DataPlaneNodeEntity
 {
     public string Id { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
-    public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
-}
-
-/// <summary>
-/// 实例 → 节点绑定表。实例 Id 为主键（一个实例最多绑定一个节点），
-/// 落库使绑定在控制面重启、实例重连后依然存在（实例注册表本身仍在内存）。
-/// </summary>
-public class InstanceNodeAssignmentEntity
-{
-    public string InstanceId { get; set; } = string.Empty;
-    public string NodeId { get; set; } = string.Empty;
-    public DataPlaneNodeEntity? Node { get; set; }
     public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
 }

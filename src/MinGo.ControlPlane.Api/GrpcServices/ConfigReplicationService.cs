@@ -5,7 +5,9 @@ using MinGo.Core.Routing;
 using MinGo.DataPlane.Grpc;
 using MinGo.Infrastructure.Data;
 using CertificateSnapshotPolicy = MinGo.Core.Models.CertificateSnapshotPolicy;
+using DataPlaneNode = MinGo.Core.Models.DataPlaneNode;
 using ModelRoute = MinGo.Core.Models.RouteConfig;
+using NodeDeclarationResolver = MinGo.Core.Models.NodeDeclarationResolver;
 
 namespace MinGo.ControlPlane.Api.GrpcServices;
 
@@ -62,26 +64,33 @@ public class ConfigReplicationService : ConfigReplication.ConfigReplicationBase
             ListenerAddresses = subscription.ListenerAddresses.Count > 0 ? subscription.ListenerAddresses.ToList() : null
         });
 
-        // 从落库的分配表解析节点归属，同步到连接与内存实例。
-        // 未绑定节点的实例不推送任何配置（fail-closed）；绑定后立即按节点组装推送。
-        string? nodeId = null;
-        string? nodeName = null;
-        using (var resolveScope = _scopeFactory.CreateScope())
+        // 从订阅声明解析节点归属（Agent 自述所属节点，控制面收集）：
+        // 未声明 → 未绑定不推送（fail-closed）；声明且节点存在 → 绑定并推快照；
+        // 声明但节点不存在 → 告警 + fail-closed——实例内存态记录声明值供展示（danger 徽标），
+        // 连接侧保持 null，避免隧道路由被漏推给未知节点实例（三态契约见 NodeDeclarationResolver）。
+        var declaredNodeId = NodeDeclarationResolver.Normalize(subscription.NodeId);
+        DataPlaneNode? declaredNode = null;
+        if (declaredNodeId != null)
         {
+            using var resolveScope = _scopeFactory.CreateScope();
             var apiDbService = resolveScope.ServiceProvider.GetRequiredService<IApiDbService>();
-            var assignment = await apiDbService.GetInstanceNodeAsync(subscription.DataPlaneId);
-            if (assignment != null)
-            {
-                nodeId = assignment.NodeId;
-                nodeName = assignment.NodeName;
-            }
+            declaredNode = await apiDbService.GetNodeAsync(declaredNodeId);
         }
-        _connectionManager.SetNode(subscription.DataPlaneId, nodeId);
-        await _instanceService.UpdateInstanceNodeAsync(subscription.DataPlaneId, nodeId, nodeName);
+        var (connectionNodeId, instanceNodeId, instanceNodeName) =
+            NodeDeclarationResolver.Resolve(declaredNodeId, declaredNode);
+        if (connectionNodeId == null && declaredNodeId != null)
+        {
+            _logger.LogWarning(
+                "Data plane {DataPlaneId} declared unknown node {NodeId}, no config pushed",
+                subscription.DataPlaneId, declaredNodeId);
+        }
+        _connectionManager.SetNode(subscription.DataPlaneId, connectionNodeId);
+        await _instanceService.UpdateInstanceNodeAsync(
+            subscription.DataPlaneId, instanceNodeId, instanceNodeName);
 
         try
         {
-            if (nodeId == null)
+            if (connectionNodeId == null)
             {
                 // 未绑定节点：不发送初始化快照，实例不生效任何转发规则。
                 // 连接保持存活（心跳/命令通道可用），绑定节点后由绑定流程重推快照。
@@ -91,7 +100,7 @@ public class ConfigReplicationService : ConfigReplication.ConfigReplicationBase
             }
             else
             {
-                var fullSnapshot = await BuildConfigSnapshotAsync(nodeId);
+                var fullSnapshot = await BuildConfigSnapshotAsync(connectionNodeId);
                 await responseStream.WriteAsync(fullSnapshot);
                 _logger.LogInformation("Sent full config snapshot (version {Version}) to {DataPlaneId}",
                     fullSnapshot.Version, subscription.DataPlaneId);

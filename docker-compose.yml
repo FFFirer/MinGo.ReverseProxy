@@ -80,6 +80,8 @@ services:
       # Agent 固定身份（不填则持久化到 /app/data/agent-id，重启不变）：
       #   Agent__Id=local-1
       #   Agent__Name=local-1
+      # Agent 声明的数据面节点（须在控制面「接入通道」页存在；不填=未声明，不接收任何配置）：
+      #   Agent__NodeId=default
       # ForwardedHeaders: 前置 TLS 终结层（Cloudflare Tunnel 等）场景
       # KnownProxies/KnownNetworks 为空 = 信任所有来源的转发头
       # 若需限制来源，配置具体 IP 或网段，如：

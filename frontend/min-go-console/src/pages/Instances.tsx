@@ -1,19 +1,16 @@
 import { createSignal, onMount, Show, For } from 'solid-js';
-import { FaSolidChevronDown } from 'solid-icons/fa';
 import { api } from '../api/client';
 import { addToast } from '../store/toast';
 import type { GatewayInstance, DataPlaneNode } from '../types';
 import type { Column } from '../components/shared/Table';
 import Table from '../components/shared/Table';
 import InstanceConfigModal from '../components/shared/InstanceConfigModal';
-import NodeSelectModal from '../components/shared/NodeSelectModal';
 
 export default function InstancesPage() {
   const [instances, setInstances] = createSignal<GatewayInstance[]>([]);
   const [nodes, setNodes] = createSignal<DataPlaneNode[]>([]);
   const [nodeFilter, setNodeFilter] = createSignal('all');
   const [configTarget, setConfigTarget] = createSignal<GatewayInstance | null>(null);
-  const [nodePicker, setNodePicker] = createSignal<GatewayInstance | null>(null);
 
   const fetchInstances = async () => {
     try {
@@ -139,16 +136,30 @@ export default function InstancesPage() {
       key: 'node',
       title: '接入节点',
       mobileVisible: true,
-      cell: (inst) => (
-        <button
-          class="btn-text-primary text-sm inline-flex items-center gap-1 max-w-44"
-          title={`接入节点：${nodeName(inst.nodeId) || '未绑定'}（点击修改）`}
-          onClick={() => setNodePicker(inst)}
-        >
-          <span class="truncate">{nodeName(inst.nodeId) || '未绑定'}</span>
-          <FaSolidChevronDown class="shrink-0 text-xs text-secondary" />
-        </button>
-      ),
+      cell: (inst) => {
+        const name = nodeName(inst.nodeId);
+        if (!inst.nodeId) {
+          return (
+            <span
+              class="badge badge-secondary"
+              title="未声明节点：在数据面配置 Agent__NodeId 后重启（不接收任何配置）"
+            >
+              未声明
+            </span>
+          );
+        }
+        if (!name) {
+          return (
+            <span
+              class="badge badge-danger"
+              title={`声明的节点 "${inst.nodeId}" 不存在，请检查 Agent__NodeId 或在「接入通道」页创建该节点`}
+            >
+              节点不存在
+            </span>
+          );
+        }
+        return <span class="badge badge-success">{name}</span>;
+      },
     },
     {
       key: 'cpu',
@@ -277,13 +288,13 @@ export default function InstancesPage() {
               onChange={(e) => setNodeFilter(e.currentTarget.value)}
             >
               <option value="all">全部实例</option>
-              <option value="none">未绑定</option>
+              <option value="none">未声明</option>
               <For each={nodes()}>{(n) => (
                 <option value={n.id}>{n.name}</option>
               )}</For>
             </select>
           </div>
-          <span class="text-xs text-secondary">节点在「接入通道」页维护；未绑定节点的实例不接收配置</span>
+          <span class="text-xs text-secondary">节点在「接入通道」页维护；实例通过 Agent__NodeId 声明归属，未声明的实例不接收配置</span>
         </div>
         <Table
           columns={columns}
@@ -303,17 +314,6 @@ export default function InstancesPage() {
           <InstanceConfigModal
             instance={target()}
             onClose={() => setConfigTarget(null)}
-          />
-        )}
-      </Show>
-
-      <Show when={nodePicker()}>
-        {(target) => (
-          <NodeSelectModal
-            instance={target()}
-            nodes={nodes()}
-            onChanged={fetchInstances}
-            onClose={() => setNodePicker(null)}
           />
         )}
       </Show>

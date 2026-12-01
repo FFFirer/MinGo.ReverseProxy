@@ -485,26 +485,6 @@ namespace MinGo.Infrastructure.Migrations
                     b.ToTable("DataPlaneNodes", (string)null);
                 });
 
-            modelBuilder.Entity("MinGo.Core.Entities.InstanceNodeAssignmentEntity", b =>
-                {
-                    b.Property<string>("InstanceId")
-                        .HasMaxLength(128)
-                        .HasColumnType("TEXT");
-
-                    b.Property<string>("NodeId")
-                        .IsRequired()
-                        .HasColumnType("TEXT");
-
-                    b.Property<DateTimeOffset>("UpdatedAt")
-                        .HasColumnType("TEXT");
-
-                    b.HasKey("InstanceId");
-
-                    b.HasIndex("NodeId");
-
-                    b.ToTable("InstanceNodeAssignments", (string)null);
-                });
-
             modelBuilder.Entity("MinGo.Core.Entities.PortainerInstanceEntity", b =>
                 {
                     b.Property<string>("Id")
@@ -626,17 +606,6 @@ namespace MinGo.Infrastructure.Migrations
                         .IsRequired();
 
                     b.Navigation("Cluster");
-                });
-
-            modelBuilder.Entity("MinGo.Core.Entities.InstanceNodeAssignmentEntity", b =>
-                {
-                    b.HasOne("MinGo.Core.Entities.DataPlaneNodeEntity", "Node")
-                        .WithMany()
-                        .HasForeignKey("NodeId")
-                        .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired();
-
-                    b.Navigation("Node");
                 });
 
             modelBuilder.Entity("MinGo.Core.Entities.ApiClusterEntity", b =>

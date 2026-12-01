@@ -86,12 +86,12 @@ public class GatewayInstance
     public long ErrorRequests { get; set; }
 
     /// <summary>
-    /// 绑定节点 Id（来自落库的绑定表，注册时解析；未绑定为空字符串，不推送配置）
+    /// 声明的节点 Id（来自 Agent 订阅声明，连接时解析；未声明为空字符串，不推送配置）
     /// </summary>
     public string NodeId { get; set; } = string.Empty;
 
     /// <summary>
-    /// 绑定节点名称（展示用，与 NodeId 同步解析）
+    /// 声明的节点名称（展示用，与 NodeId 同步解析；节点不存在时为空）
     /// </summary>
     public string NodeName { get; set; } = string.Empty;
 }
@@ -301,12 +301,12 @@ public class GatewayInstanceResponse
     public Dictionary<string, string>? Metadata { get; set; }
 
     /// <summary>
-    /// 绑定节点 Id（未绑定为空字符串）
+    /// 声明的节点 Id（未声明为空字符串）
     /// </summary>
     public string NodeId { get; set; } = string.Empty;
 
     /// <summary>
-    /// 绑定节点名称
+    /// 声明的节点名称（节点不存在时为空）
     /// </summary>
     public string NodeName { get; set; } = string.Empty;
 }

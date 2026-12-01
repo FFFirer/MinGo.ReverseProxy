@@ -450,11 +450,6 @@ public class ApiDbService : IApiDbService
             .OrderBy(n => n.Name)
             .ToListAsync();
 
-        var instanceCounts = await _dbContext.InstanceNodeAssignments
-            .GroupBy(a => a.NodeId)
-            .Select(g => new { NodeId = g.Key, Count = g.Count() })
-            .ToDictionaryAsync(x => x.NodeId, x => x.Count);
-
         // 节点路由的引用计数在内存里归集（ConnectionId 形如 node:<NodeId>）
         var routeConnectionIds = await _dbContext.Routes
             .Where(r => r.ConnectionId.StartsWith(ConnectionIds.NodePrefix))
@@ -466,11 +461,11 @@ public class ApiDbService : IApiDbService
             .GroupBy(id => id!)
             .ToDictionary(g => g.Key, g => g.Count());
 
+        // 实例数/在线数由 API 层从内存注册表按声明归集，这里只出节点本体与路由引用数
         return nodes.Select(n => new DataPlaneNode
         {
             Id = n.Id,
             Name = n.Name,
-            InstanceCount = instanceCounts.GetValueOrDefault(n.Id),
             RouteCount = routeCounts.GetValueOrDefault(n.Id),
             CreatedAt = n.CreatedAt,
             UpdatedAt = n.UpdatedAt
@@ -485,14 +480,12 @@ public class ApiDbService : IApiDbService
         var entity = await _dbContext.DataPlaneNodes.FirstOrDefaultAsync(n => n.Id == id);
         if (entity == null) return null;
 
-        var instanceCount = await _dbContext.InstanceNodeAssignments.CountAsync(a => a.NodeId == id);
         var routeCount = await _dbContext.Routes.CountAsync(r => r.ConnectionId == ConnectionIds.ForNode(id));
 
         return new DataPlaneNode
         {
             Id = entity.Id,
             Name = entity.Name,
-            InstanceCount = instanceCount,
             RouteCount = routeCount,
             CreatedAt = entity.CreatedAt,
             UpdatedAt = entity.UpdatedAt
@@ -550,6 +543,7 @@ public class ApiDbService : IApiDbService
 
     /// <summary>
     /// 删除节点。被路由引用时拒绝（fail-closed，不级联删除）；节点不存在返回 null。
+    /// 声明该节点的实例转未知态由 API 层处理（此处只删节点本体）。
     /// </summary>
     public async Task<NodeDeleteResult?> DeleteNodeAsync(string id)
     {
@@ -563,15 +557,10 @@ public class ApiDbService : IApiDbService
         if (referencing.Count > 0)
             return new NodeDeleteResult(false, referencing);
 
-        var assignments = await _dbContext.InstanceNodeAssignments
-            .Where(a => a.NodeId == id)
-            .ToListAsync();
-        _dbContext.InstanceNodeAssignments.RemoveRange(assignments);
         _dbContext.DataPlaneNodes.Remove(entity);
         await _dbContext.SaveChangesAsync();
 
-        _logger.LogInformation("Deleted data plane node: {NodeId} ({Name}, cleared {Count} bindings)",
-            id, entity.Name, assignments.Count);
+        _logger.LogInformation("Deleted data plane node: {NodeId} ({Name})", id, entity.Name);
         return new NodeDeleteResult(true, []);
     }
 
@@ -593,62 +582,6 @@ public class ApiDbService : IApiDbService
         });
         await _dbContext.SaveChangesAsync();
         _logger.LogInformation("Seeded default data plane node");
-    }
-
-    /// <summary>
-    /// 获取实例的节点归属（未绑定返回 null）
-    /// </summary>
-    public async Task<InstanceNodeAssignment?> GetInstanceNodeAsync(string instanceId)
-    {
-        var assignment = await _dbContext.InstanceNodeAssignments
-            .Include(a => a.Node)
-            .FirstOrDefaultAsync(a => a.InstanceId == instanceId);
-
-        return assignment?.Node == null
-            ? null
-            : new InstanceNodeAssignment(assignment.InstanceId, assignment.NodeId, assignment.Node.Name);
-    }
-
-    /// <summary>
-    /// 设置实例节点绑定（nodeId 为 null/空白表示解绑）
-    /// </summary>
-    public async Task SetInstanceNodeAsync(string instanceId, string? nodeId)
-    {
-        var existing = await _dbContext.InstanceNodeAssignments
-            .FirstOrDefaultAsync(a => a.InstanceId == instanceId);
-
-        if (string.IsNullOrWhiteSpace(nodeId))
-        {
-            if (existing != null)
-            {
-                _dbContext.InstanceNodeAssignments.Remove(existing);
-                await _dbContext.SaveChangesAsync();
-                _logger.LogInformation("Cleared node binding for instance {InstanceId}", instanceId);
-            }
-            return;
-        }
-
-        if (existing == null)
-        {
-            _dbContext.InstanceNodeAssignments.Add(new InstanceNodeAssignmentEntity
-            {
-                InstanceId = instanceId,
-                NodeId = nodeId,
-                UpdatedAt = DateTimeOffset.UtcNow
-            });
-        }
-        else if (existing.NodeId != nodeId)
-        {
-            existing.NodeId = nodeId;
-            existing.UpdatedAt = DateTimeOffset.UtcNow;
-        }
-        else
-        {
-            return;
-        }
-
-        await _dbContext.SaveChangesAsync();
-        _logger.LogInformation("Bound instance {InstanceId} to node {NodeId}", instanceId, nodeId);
     }
 
     /// <summary>

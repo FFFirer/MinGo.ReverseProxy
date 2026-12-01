@@ -81,7 +81,7 @@ export default function ConnectionsPage() {
 
   const handleNodeDelete = async (node: DataPlaneNode) => {
     if (node.id === DEFAULT_NODE_ID) return;
-    if (!confirm(`确定删除节点 "${node.name}"？被路由引用的节点无法删除，其下实例将解除绑定。`)) return;
+    if (!confirm(`确定删除节点 "${node.name}"？被路由引用的节点无法删除，声明该节点的实例将转为「节点不存在」。`)) return;
     try {
       await api.deleteDataPlaneNode(node.id);
       addToast('success', `已删除节点 "${node.name}"`);
@@ -225,8 +225,8 @@ export default function ConnectionsPage() {
           <div>
             <h3 class="font-semibold">数据面节点</h3>
             <p class="text-sm text-secondary mt-1">
-              按地区/用途划分的接入通道：路由发布到节点后，只下发给绑定该节点的实例；
-              未绑定节点的实例不接收配置。实例归属可在本页或「实例管理」页双向维护。
+              按地区/用途划分的接入通道：路由发布到节点后，只下发给声明归属该节点的实例；
+              未声明节点的实例不接收配置。实例在数据面配置 Agent__NodeId 声明归属。
             </p>
           </div>
           <button class="btn btn-primary shrink-0" onClick={() => setShowCreateNode(true)}>

@@ -95,7 +95,7 @@ public interface IGatewayInstanceService
     Task<int> CheckAndUpdateTimeoutInstancesAsync();
 
     /// <summary>
-    /// 更新实例的内存分组归属（分配表由 IApiDbService 落库，这里只同步内存态）。
+    /// 更新实例的内存节点归属（来源是 Agent 订阅声明，非落库资产）。
     /// 实例不存在返回 null。
     /// </summary>
     Task<GatewayInstance?> UpdateInstanceNodeAsync(string instanceId, string? nodeId, string? nodeName);

@@ -22,6 +22,8 @@ message ConfigSubscription {
     string name = 4;
     string version = 5;
     repeated string listener_addresses = 6;
+    // Agent 声明的数据面节点 Id（追加编号；空 = 未声明，控制面不推送配置）
+    string node_id = 7;
 }
 
 message ConfigSnapshot {

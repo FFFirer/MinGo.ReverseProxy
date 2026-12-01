@@ -119,6 +119,11 @@ public class ConfigSyncService : BackgroundService
         if (!string.IsNullOrWhiteSpace(version))
             subscription.Version = version;
 
+        // Agent 声明的数据面节点：控制面据此决定节点路由下发；空 = 未声明（不接收配置）
+        var nodeId = _configuration["Agent:NodeId"];
+        if (!string.IsNullOrWhiteSpace(nodeId))
+            subscription.NodeId = nodeId.Trim();
+
         subscription.ListenerAddresses.AddRange(ResolveListenerAddresses());
         return subscription;
     }

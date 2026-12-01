@@ -93,7 +93,7 @@ export const api = {
   getConnections: () => request<import('../types').ConnectionSummary[]>('/connections'),
   getTopology: () => request<import('../types').TopologyResponse>('/topology'),
 
-  // 数据面节点（接入通道资产，与实例管理页双向维护）
+  // 数据面节点（接入通道资产；实例在数据面配置 Agent__NodeId 声明归属）
   getDataPlaneNodes: () => request<import('../types').DataPlaneNode[]>('/data-plane-nodes'),
   createDataPlaneNode: (name: string) =>
     request<import('../types').DataPlaneNode>('/data-plane-nodes', {
@@ -107,13 +107,6 @@ export const api = {
     }),
   deleteDataPlaneNode: (id: string) =>
     request<void>(`/data-plane-nodes/${encodeURIComponent(id)}`, { method: 'DELETE' }),
-
-  // 实例节点绑定（nodeId 为 null 解绑）
-  setInstanceNode: (instanceId: string, nodeId: string | null) =>
-    request<import('../types').GatewayInstance>(`/instances/${encodeURIComponent(instanceId)}/node`, {
-      method: 'PUT',
-      body: JSON.stringify({ nodeId }),
-    }),
 
   getCloudflareSettings: () =>
     request<import('../types').CloudflareSettings>('/cloudflare/settings'),

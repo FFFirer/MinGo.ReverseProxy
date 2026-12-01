@@ -9,7 +9,8 @@ namespace MinGo.ControlPlane.Api.Controllers;
 
 /// <summary>
 /// 数据面节点（接入通道资产）：路由按 <c>node:&lt;Id&gt;</c> 引用，
-/// 实例在「实例管理」页绑定节点；两处双向维护。未绑定节点的实例不推送配置。
+/// 数据面 Agent 通过 <c>Agent:NodeId</c> 声明归属，控制面连接时收集声明。
+/// 未声明或声明未知节点的实例不推送配置（fail-closed）。
 /// </summary>
 [ApiController]
 [Route("api/data-plane-nodes")]
@@ -18,17 +19,20 @@ public class DataPlaneNodesController : ControllerBase
 {
     private readonly IApiDbService _apiDbService;
     private readonly IGatewayInstanceService _instanceService;
+    private readonly DataPlaneConnectionManager _connectionManager;
     private readonly ConfigReplicationService _configReplication;
     private readonly ILogger<DataPlaneNodesController> _logger;
 
     public DataPlaneNodesController(
         IApiDbService apiDbService,
         IGatewayInstanceService instanceService,
+        DataPlaneConnectionManager connectionManager,
         ConfigReplicationService configReplication,
         ILogger<DataPlaneNodesController> logger)
     {
         _apiDbService = apiDbService;
         _instanceService = instanceService;
+        _connectionManager = connectionManager;
         _configReplication = configReplication;
         _logger = logger;
     }
@@ -38,14 +42,21 @@ public class DataPlaneNodesController : ControllerBase
     {
         var nodes = await _apiDbService.GetNodesAsync();
 
-        // 在线数来自内存注册表的运行时状态，由 API 层归并
-        var onlineByNode = (await _instanceService.GetInstancesAsync()).Instances
-            .Where(i => i.Status == GatewayInstanceStatus.Online && !string.IsNullOrEmpty(i.NodeId))
+        // 实例数/在线数来自内存注册表的声明归集（同一数据源，避免分配表口径残留）
+        var countsByNode = (await _instanceService.GetInstancesAsync()).Instances
+            .Where(i => !string.IsNullOrEmpty(i.NodeId))
             .GroupBy(i => i.NodeId)
-            .ToDictionary(g => g.Key, g => g.Count());
+            .ToDictionary(
+                g => g.Key,
+                g => (InstanceCount: g.Count(),
+                      OnlineCount: g.Count(x => x.Status == GatewayInstanceStatus.Online)));
 
         foreach (var node in nodes)
-            node.OnlineCount = onlineByNode.GetValueOrDefault(node.Id);
+        {
+            var counts = countsByNode.GetValueOrDefault(node.Id);
+            node.InstanceCount = counts.InstanceCount;
+            node.OnlineCount = counts.OnlineCount;
+        }
 
         return Ok(nodes);
     }
@@ -96,14 +107,16 @@ public class DataPlaneNodesController : ControllerBase
             });
         }
 
-        // 该节点下的实例解除绑定：清内存态并重推快照（节点路由不再下发，解绑推空快照）
+        // 声明该节点的实例转未知态：连接侧解绑（fail-closed），推空快照清残留；
+        // 声明仍在 Agent 侧，下次重连依旧告警，直至修正 Agent__NodeId 或重建节点
         var affected = (await _instanceService.GetInstancesAsync()).Instances
             .Where(i => i.NodeId == id)
             .Select(i => i.InstanceId)
             .ToList();
         foreach (var instanceId in affected)
         {
-            await _instanceService.UpdateInstanceNodeAsync(instanceId, null, null);
+            _connectionManager.SetNode(instanceId, null);
+            await _instanceService.UpdateInstanceNodeAsync(instanceId, id, null);
             await _configReplication.BroadcastConfigToDataPlaneAsync(instanceId);
         }
 
