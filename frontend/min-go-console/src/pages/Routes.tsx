@@ -1,7 +1,7 @@
 import { createSignal, onMount, For, Show, createMemo } from 'solid-js';
 import { api } from '../api/client';
 import { addToast } from '../store/toast';
-import type { RouteConfig, ClusterConfig, TransformSchema, TransformFieldSchema, ConnectionSummary, RouteSaveResponse } from '../types';
+import type { RouteConfig, ClusterConfig, TransformSchema, TransformFieldSchema, ConnectionSummary, RouteSaveResponse, RoutePublishInfo } from '../types';
 import { FaSolidPlus, FaSolidSearch, FaSolidChevronDown, FaSolidChevronRight, FaSolidTrash } from 'solid-icons/fa';
 import type { Column } from '../components/shared/Table';
 import Table from '../components/shared/Table';
@@ -53,30 +53,12 @@ export default function RoutesPage() {
     return true;
   });
 
-  const handleSave = async (route: RouteConfig) => {
-    try {
-      const res: RouteSaveResponse = route.id
-        ? await api.put(`/apimanagement/routes/${route.id}`, route)
-        : await api.post('/apimanagement/routes', route);
-
-      const publish = res.publish;
-      if (publish) {
-        if (publish.conflicts.length > 0) {
-          addToast('warning', `路由已保存，但发布存在冲突：${publish.conflicts.join('；')}`);
-        } else if (publish.dnsCreated.length > 0) {
-          addToast('success', `路由已保存并发布：新增 CNAME ${publish.dnsCreated.join(', ')}`);
-        } else {
-          addToast('success', '路由已保存，发布状态已同步');
-        }
-      } else {
-        addToast('success', route.id ? '路由已更新' : '路由已创建');
-      }
-
-      setRoutes(await api.get<RouteConfig[]>('/apimanagement/routes'));
-      setShowModal(false);
-    } catch (err) {
-      addToast('error', `保存路由失败: ${(err as Error).message}`);
-    }
+  const handleSave = async (route: RouteConfig): Promise<RouteSaveResponse> => {
+    const res: RouteSaveResponse = route.id
+      ? await api.put(`/apimanagement/routes/${route.id}`, route)
+      : await api.post('/apimanagement/routes', route);
+    setRoutes(await api.get<RouteConfig[]>('/apimanagement/routes'));
+    return res;
   };
 
   const handleDelete = async (id: string) => {
@@ -339,7 +321,7 @@ function RouteFormModal(props: {
   clusters: ClusterConfig[];
   schemas: TransformSchema[];
   connections: ConnectionSummary[];
-  onSave: (r: RouteConfig) => void;
+  onSave: (r: RouteConfig) => Promise<RouteSaveResponse>;
   onClose: () => void;
 }) {
   const [name, setName] = createSignal(props.route?.name || '');
@@ -350,6 +332,9 @@ function RouteFormModal(props: {
   const [enabled, setEnabled] = createSignal(props.route?.enabled ?? true);
   const [errors, setErrors] = createSignal<Record<string, string>>({});
   const [showTransforms, setShowTransforms] = createSignal(false);
+  const [saving, setSaving] = createSignal(false);
+  const [saveError, setSaveError] = createSignal<string | null>(null);
+  const [publishResult, setPublishResult] = createSignal<RoutePublishInfo | null>(null);
 
   const tunnelConnections = () => props.connections.filter((c) => c.kind === 'cloudflare-tunnel');
   const nodeConnections = () => props.connections.filter((c) => c.kind === 'data-plane-node');
@@ -404,19 +389,54 @@ function RouteFormModal(props: {
     return Object.keys(errs).length === 0;
   };
 
-  const handleSubmit = (e: Event) => {
+  const handleSubmit = async (e: Event) => {
     e.preventDefault();
+    if (saving()) return;
     if (!validate()) return;
     const t = transforms();
-    props.onSave({
-      id: props.route?.id || '',
-      name: name(),
-      clusterId: clusterId(),
-      connectionId: connectionId(),
-      match: { path: path(), host: host() || undefined },
-      enabled: enabled(),
-      transforms: t.length > 0 ? t : null,
-    });
+    setSaving(true);
+    setSaveError(null);
+    setPublishResult(null);
+    try {
+      const res = await props.onSave({
+        id: props.route?.id || '',
+        name: name(),
+        clusterId: clusterId(),
+        connectionId: connectionId(),
+        match: { path: path(), host: host() || undefined },
+        enabled: enabled(),
+        transforms: t.length > 0 ? t : null,
+      });
+
+      // 发布失败/有冲突：弹窗保持打开渲染结果面板；完全成功才关闭
+      const publish = res.publish;
+      if (publish && (!publish.published || publish.conflicts.length > 0)) {
+        setPublishResult(publish);
+        addToast('warning',
+          publish.published
+            ? `路由已保存，但发布存在 ${publish.conflicts.length} 条冲突`
+            : '路由已保存，但发布失败');
+      } else {
+        if (publish) {
+          if (publish.dnsCreated.length > 0) {
+            addToast('success', `路由已保存并发布：新增 CNAME ${publish.dnsCreated.join(', ')}`);
+          } else if (publish.dnsDeleted.length > 0) {
+            addToast('success', `路由已保存并发布：移除 CNAME ${publish.dnsDeleted.join(', ')}`);
+          } else {
+            addToast('success', '路由已保存，发布状态已同步');
+          }
+        } else {
+          addToast('success', props.route ? '路由已更新' : '路由已创建');
+        }
+        props.onClose();
+      }
+    } catch (err) {
+      const message = (err as Error).message;
+      setSaveError(message);
+      addToast('error', `保存路由失败: ${message}`);
+    } finally {
+      setSaving(false);
+    }
   };
 
   // ── 三步状态流转 ──
@@ -501,7 +521,7 @@ function RouteFormModal(props: {
   });
 
   return (
-    <div class="fixed inset-0 bg-black/50 flex items-center justify-center z-50" onClick={props.onClose}>
+    <div class="fixed inset-0 bg-black/50 flex items-center justify-center z-50" onClick={() => { if (!saving()) props.onClose(); }}>
       <div class="card w-full max-w-4xl mx-4 max-h-[90vh] overflow-y-auto relative" onClick={(e) => e.stopPropagation()}>
 
         {/* ── 内层弹窗（PICK + CONFIGURE，覆盖整个 Modal Card） ── */}
@@ -562,8 +582,8 @@ function RouteFormModal(props: {
             </Show>
             <Show when={isNode()}>
               <div class="mt-2 p-2.5 rounded-lg bg-emerald-50 dark:bg-emerald-900/20 border border-emerald-200 dark:border-emerald-800 text-xs space-y-1">
-                <p class="font-medium">节点通道：路由只下发给绑定到「{channelLabel()}」的实例</p>
-                <p class="text-secondary">未绑定节点的实例不接收任何配置；实例归属在「实例管理」或「接入通道」页维护。</p>
+                <p class="font-medium">节点通道：路由只下发给声明归属「{channelLabel()}」的实例</p>
+                <p class="text-secondary">实例在数据面配置 Agent__NodeId 声明归属节点；未声明的实例不接收任何配置。</p>
               </div>
             </Show>
             <Show when={isTunnel()}>
@@ -636,9 +656,44 @@ function RouteFormModal(props: {
             </Show>
           </div>
 
+          {/* ── 保存失败 / 发布结果面板（失败与冲突时弹窗保持打开） ── */}
+          <Show when={saveError()}>
+            <div class="p-3 rounded-lg bg-danger/10 border border-danger/30 text-sm space-y-1">
+              <p class="font-medium text-danger">保存失败</p>
+              <p class="text-secondary break-all">{saveError()}</p>
+            </div>
+          </Show>
+
+          <Show when={publishResult()}>
+            <div class="p-3 rounded-lg bg-warning/10 border border-warning/30 text-sm space-y-2">
+              <p class="font-medium text-warning">
+                {publishResult()!.published
+                  ? `发布存在 ${publishResult()!.conflicts.length} 条冲突（路由已保存，以下域名未生效）`
+                  : '发布失败（路由已保存，Cloudflare 侧未同步）'}
+              </p>
+              <Show when={publishResult()!.published === false}>
+                <p class="text-secondary break-all">{publishResult()!.error}</p>
+              </Show>
+              <Show when={publishResult()!.conflicts.length > 0}>
+                <ul class="list-disc list-inside space-y-0.5 text-secondary">
+                  <For each={publishResult()!.conflicts}>{(c) => <li>{c}</li>}</For>
+                </ul>
+              </Show>
+              <Show when={publishResult()!.dnsCreated.length > 0}>
+                <p class="text-secondary">已新增 CNAME：{publishResult()!.dnsCreated.join('、')}</p>
+              </Show>
+              <Show when={publishResult()!.dnsDeleted.length > 0}>
+                <p class="text-secondary">已移除 CNAME：{publishResult()!.dnsDeleted.join('、')}</p>
+              </Show>
+              <p class="text-secondary text-xs">修正后重新保存，或在「接入通道」页对该隧道手动同步对账</p>
+            </div>
+          </Show>
+
           <div class="flex justify-end space-x-2 pt-2">
-            <button type="button" class="btn btn-secondary" onClick={props.onClose}>取消</button>
-            <button type="submit" class="btn btn-primary">保存</button>
+            <button type="button" class="btn btn-secondary" disabled={saving()} onClick={props.onClose}>取消</button>
+            <button type="submit" class="btn btn-primary" disabled={saving()}>
+              {saving() ? '保存中…' : '保存'}
+            </button>
           </div>
         </form>
       </div>

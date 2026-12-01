@@ -235,9 +235,16 @@ public sealed class CloudflareSyncService
         var managedHosts = HostsOf(routes, onlyEnabled: true);
         var ownedHosts = HostsOf(routes, onlyEnabled: false);
 
-        var config = await _client.GetConfigurationAsync(tunnelId, ct);
-        var options = await _config.GetAsync(ct);
-        var origin = options.ResolveOrigin((await _client.GetTunnelAsync(tunnelId, ct)).Name);
+        // 读并发：配置/隧道/zone 三次独立读取并行（路由保存的等待大头）
+        var configTask = _client.GetConfigurationAsync(tunnelId, ct);
+        var tunnelTask = _client.GetTunnelAsync(tunnelId, ct);
+        var zonesTask = _client.ListZonesAsync(ct);
+        var optionsTask = _config.GetAsync(ct);
+        await Task.WhenAll(configTask, tunnelTask, zonesTask, optionsTask);
+
+        var config = await configTask;
+        var options = await optionsTask;
+        var origin = options.ResolveOrigin((await tunnelTask).Name);
         var merge = IngressReconciler.Merge(
             config.Config?.Ingress ?? [],
             managedHosts,
@@ -245,6 +252,7 @@ public sealed class CloudflareSyncService
             origin.Origin,
             options.DefaultCatchAll);
 
+        // 写串行：ingress 变更先落
         var ingressUpdated = false;
         if (merge.Changed)
         {
@@ -252,29 +260,42 @@ public sealed class CloudflareSyncService
             ingressUpdated = true;
         }
 
-        var zones = await _client.ListZonesAsync(ct);
+        var zones = await zonesTask;
         var target = IngressReconciler.TunnelCnameTarget(tunnelId);
+
+        // DNS 读并发：每个 hostname 的 zone 定位 + 记录查询并行，结果按下单顺序收集
+        async Task<(CloudflareZone? Zone, DnsRecord? Existing)> LoadHostAsync(string host)
+        {
+            var zone = IngressReconciler.FindZone(zones, host);
+            if (zone is null)
+                return (null, null);
+
+            var records = await _client.ListDnsRecordsAsync(zone.Id, host, ct);
+            var existing = records.FirstOrDefault(r =>
+                string.Equals(IngressReconciler.NormalizeHost(r.Name), host, StringComparison.Ordinal));
+            return (zone, existing);
+        }
+
+        var readHosts = managedHosts.Concat(merge.RemovedHosts).Distinct(StringComparer.Ordinal).ToArray();
+        var reads = await Task.WhenAll(readHosts.Select(LoadHostAsync));
+        var byHost = new Dictionary<string, (CloudflareZone? Zone, DnsRecord? Existing)>(StringComparer.Ordinal);
+        for (var i = 0; i < readHosts.Length; i++)
+            byHost[readHosts[i]] = reads[i];
 
         var created = new List<string>();
         var deleted = new List<string>();
         var kept = new List<string>();
         var conflicts = new List<string>();
 
-        // 托管 hostname：确保 CNAME → 本隧道
+        // DNS 写串行：托管先建、下架后删
         foreach (var host in managedHosts)
         {
-            var zone = IngressReconciler.FindZone(zones, host);
+            var (zone, existing) = byHost[host];
             if (zone is null)
             {
                 conflicts.Add($"域名 '{host}' 不属于任何 Cloudflare zone，无法创建 DNS 记录");
-                continue;
             }
-
-            var records = await _client.ListDnsRecordsAsync(zone.Id, host, ct);
-            var existing = records.FirstOrDefault(r =>
-                string.Equals(IngressReconciler.NormalizeHost(r.Name), host, StringComparison.Ordinal));
-
-            if (existing is null)
+            else if (existing is null)
             {
                 await _client.CreateDnsRecordAsync(zone.Id, host, target, ct);
                 created.Add(host);
@@ -289,15 +310,8 @@ public sealed class CloudflareSyncService
         // 下架 hostname：仅当 CNAME 仍指向本隧道（即 MinGo 创建的）才删除
         foreach (var host in merge.RemovedHosts)
         {
-            var zone = IngressReconciler.FindZone(zones, host);
-            if (zone is null)
-                continue;
-
-            var records = await _client.ListDnsRecordsAsync(zone.Id, host, ct);
-            var existing = records.FirstOrDefault(r =>
-                string.Equals(IngressReconciler.NormalizeHost(r.Name), host, StringComparison.Ordinal));
-
-            if (existing is null)
+            var (zone, existing) = byHost[host];
+            if (zone is null || existing is null)
                 continue;
 
             if (string.Equals(existing.Content, target, StringComparison.Ordinal))
