@@ -57,6 +57,9 @@ package-lock.json
 dist/
 *.tsbuildinfo
 
+# 前端产物拷贝目录（本地验证时手工拷入，仅 Production 托管，不提交）
+src/MinGo.ControlPlane.Api/wwwroot/
+
 # =========================
 # Environment / Secrets
 # =========================
