@@ -2,13 +2,18 @@ namespace MinGo.Core.Models;
 
 /// <summary>
 /// 数据面节点视图模型：路由通道选择与实例节点声明的共用资产。
-/// 路由按 <see cref="ConnectionIds.ForNode"/> 引用 Id，重命名不破坏既有路由。
-/// 实例在数据面配置 Agent__NodeId 声明归属，控制面连接时收集声明（见 NodeDeclarationResolver）。
-/// Id 为 <see cref="ConnectionIds.DefaultNode"/> 的节点是启动默认节点（不可删除）。
+/// 路由按 <see cref="ConnectionIds.ForNode"/> 引用 <see cref="Key"/>，声明（Agent__NodeId）同样填 Key。
+/// <see cref="Id"/> 是内部 GUID 标识（创建后恒定，仅作稳定标识，不参与任何引用匹配）。
+/// Key 为 <see cref="ConnectionIds.DefaultNode"/> 的节点是启动默认节点（不可删除）。
 /// </summary>
 public class DataPlaneNode
 {
+    /// <summary>人类可读业务标识（主键）：路由 <c>node:&lt;Key&gt;</c> 与 Agent__NodeId 的引用值，创建后不可改。</summary>
+    public string Key { get; set; } = string.Empty;
+
+    /// <summary>内部唯一标识（GUID），创建后恒定不变。</summary>
     public string Id { get; set; } = string.Empty;
+
     public string Name { get; set; } = string.Empty;
 
     /// <summary>声明归属该节点的实例数量（含离线，来自内存注册表，API 层归集）。</summary>

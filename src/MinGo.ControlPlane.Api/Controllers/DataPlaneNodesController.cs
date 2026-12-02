@@ -8,8 +8,8 @@ using MinGo.Core.Models;
 namespace MinGo.ControlPlane.Api.Controllers;
 
 /// <summary>
-/// 数据面节点（接入通道资产）：路由按 <c>node:&lt;Id&gt;</c> 引用，
-/// 数据面 Agent 通过 <c>Agent:NodeId</c> 声明归属，控制面连接时收集声明。
+/// 数据面节点（接入通道资产）：路由按 <c>node:&lt;Key&gt;</c> 引用（Key 为人类可读业务标识），
+/// 数据面 Agent 通过 <c>Agent:NodeId</c> 声明归属（值同为 Key），控制面连接时收集声明。
 /// 未声明或声明未知节点的实例不推送配置（fail-closed）。
 /// </summary>
 [ApiController]
@@ -53,7 +53,7 @@ public class DataPlaneNodesController : ControllerBase
 
         foreach (var node in nodes)
         {
-            var counts = countsByNode.GetValueOrDefault(node.Id);
+            var counts = countsByNode.GetValueOrDefault(node.Key);
             node.InstanceCount = counts.InstanceCount;
             node.OnlineCount = counts.OnlineCount;
         }
@@ -62,40 +62,49 @@ public class DataPlaneNodesController : ControllerBase
     }
 
     [HttpPost]
-    public async Task<ActionResult<DataPlaneNode>> CreateNode([FromBody] NodeNameRequest? request)
+    public async Task<ActionResult<DataPlaneNode>> CreateNode([FromBody] NodeCreateRequest? request)
     {
+        var key = request?.Key?.Trim();
         var name = request?.Name?.Trim();
+
+        if (string.IsNullOrEmpty(key))
+            return BadRequest(new { message = "节点标识不能为空" });
+        if (key.Any(char.IsWhiteSpace) || key.Contains('/'))
+            return BadRequest(new { message = "节点标识不能包含空白或斜杠" });
         if (string.IsNullOrEmpty(name))
             return BadRequest(new { message = "节点名称不能为空" });
 
-        var created = await _apiDbService.CreateNodeAsync(name);
-        return CreatedAtAction(nameof(GetNodes), new { id = created.Id }, created);
+        var created = await _apiDbService.CreateNodeAsync(key, name);
+        if (created == null)
+            return Conflict(new { message = $"节点标识 {key} 已存在" });
+
+        return CreatedAtAction(nameof(GetNodes), new { key = created.Key }, created);
     }
 
-    [HttpPut("{id}")]
-    public async Task<ActionResult<DataPlaneNode>> RenameNode(string id, [FromBody] NodeNameRequest? request)
+    [HttpPut("{key}")]
+    public async Task<ActionResult<DataPlaneNode>> RenameNode(string key, [FromBody] NodeNameRequest? request)
     {
         var name = request?.Name?.Trim();
         if (string.IsNullOrEmpty(name))
             return BadRequest(new { message = "节点名称不能为空" });
 
-        var updated = await _apiDbService.RenameNodeAsync(id, name);
-        if (updated == null) return NotFound(new { message = $"节点 {id} 不存在" });
+        var updated = await _apiDbService.RenameNodeAsync(key, name);
+        if (updated == null) return NotFound(new { message = $"节点 {key} 不存在" });
 
-        // 同步已绑定实例的内存展示名（路由按 Id 引用，重命名不影响下发的规则集）
-        await RefreshInMemoryNodeAsync(id, name);
+        // 同步已绑定实例的内存展示名（路由按 Key 引用，重命名不影响下发的规则集）
+        await RefreshInMemoryNodeAsync(key, name);
         return Ok(updated);
     }
 
-    [HttpDelete("{id}")]
-    public async Task<IActionResult> DeleteNode(string id)
+    [HttpDelete("{key}")]
+    public async Task<IActionResult> DeleteNode(string key)
     {
-        if (id == ConnectionIds.DefaultNode)
+        if (key == ConnectionIds.DefaultNode)
             return BadRequest(new { message = "默认节点不可删除" });
 
-        var result = await _apiDbService.DeleteNodeAsync(id);
+        var result = await _apiDbService.DeleteNodeAsync(key);
         if (result == null)
-            return NotFound(new { message = $"节点 {id} 不存在" });
+            return NotFound(new { message = $"节点 {key} 不存在" });
 
         if (!result.Deleted)
         {
@@ -110,31 +119,39 @@ public class DataPlaneNodesController : ControllerBase
         // 声明该节点的实例转未知态：连接侧解绑（fail-closed），推空快照清残留；
         // 声明仍在 Agent 侧，下次重连依旧告警，直至修正 Agent__NodeId 或重建节点
         var affected = (await _instanceService.GetInstancesAsync()).Instances
-            .Where(i => i.NodeId == id)
+            .Where(i => i.NodeId == key)
             .Select(i => i.InstanceId)
             .ToList();
         foreach (var instanceId in affected)
         {
             _connectionManager.SetNode(instanceId, null);
-            await _instanceService.UpdateInstanceNodeAsync(instanceId, id, null);
+            await _instanceService.UpdateInstanceNodeAsync(instanceId, key, null);
             await _configReplication.BroadcastConfigToDataPlaneAsync(instanceId);
         }
 
         return NoContent();
     }
 
-    private async Task RefreshInMemoryNodeAsync(string nodeId, string newName)
+    private async Task RefreshInMemoryNodeAsync(string nodeKey, string newName)
     {
         var affected = (await _instanceService.GetInstancesAsync()).Instances
-            .Where(i => i.NodeId == nodeId)
+            .Where(i => i.NodeId == nodeKey)
             .Select(i => i.InstanceId)
             .ToList();
         foreach (var instanceId in affected)
-            await _instanceService.UpdateInstanceNodeAsync(instanceId, nodeId, newName);
+            await _instanceService.UpdateInstanceNodeAsync(instanceId, nodeKey, newName);
     }
 
     public class NodeNameRequest
     {
+        public string? Name { get; set; }
+    }
+
+    public class NodeCreateRequest
+    {
+        /// <summary>人类可读业务标识（路由 node:&lt;Key&gt; 与 Agent__NodeId 的引用值，创建后不可改）。</summary>
+        public string? Key { get; set; }
+
         public string? Name { get; set; }
     }
 }

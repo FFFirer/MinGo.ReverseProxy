@@ -93,20 +93,20 @@ export const api = {
   getConnections: () => request<import('../types').ConnectionSummary[]>('/connections'),
   getTopology: () => request<import('../types').TopologyResponse>('/topology'),
 
-  // 数据面节点（接入通道资产；实例在数据面配置 Agent__NodeId 声明归属）
+  // 数据面节点（接入通道资产；实例在数据面配置 Agent__NodeId 声明归属，值 = 节点 key）
   getDataPlaneNodes: () => request<import('../types').DataPlaneNode[]>('/data-plane-nodes'),
-  createDataPlaneNode: (name: string) =>
+  createDataPlaneNode: (key: string, name: string) =>
     request<import('../types').DataPlaneNode>('/data-plane-nodes', {
       method: 'POST',
-      body: JSON.stringify({ name }),
+      body: JSON.stringify({ key, name }),
     }),
-  renameDataPlaneNode: (id: string, name: string) =>
-    request<import('../types').DataPlaneNode>(`/data-plane-nodes/${encodeURIComponent(id)}`, {
+  renameDataPlaneNode: (key: string, name: string) =>
+    request<import('../types').DataPlaneNode>(`/data-plane-nodes/${encodeURIComponent(key)}`, {
       method: 'PUT',
       body: JSON.stringify({ name }),
     }),
-  deleteDataPlaneNode: (id: string) =>
-    request<void>(`/data-plane-nodes/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  deleteDataPlaneNode: (key: string) =>
+    request<void>(`/data-plane-nodes/${encodeURIComponent(key)}`, { method: 'DELETE' }),
 
   getCloudflareSettings: () =>
     request<import('../types').CloudflareSettings>('/cloudflare/settings'),

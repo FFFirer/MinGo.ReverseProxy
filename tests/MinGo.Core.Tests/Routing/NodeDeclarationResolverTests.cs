@@ -40,7 +40,13 @@ public class NodeDeclarationResolverTests
     [Fact]
     public void Resolve_节点存在_连接与实例均指向该节点()
     {
-        var node = new DataPlaneNode { Id = "edge-1", Name = "边缘节点" };
+        // Key 是引用值（声明/路由按 Key 匹配），Id 仅内部 GUID 标识
+        var node = new DataPlaneNode
+        {
+            Key = "edge-1",
+            Id = "a1b2c3d4-0000-0000-0000-000000000001",
+            Name = "边缘节点"
+        };
 
         var (connectionNodeId, instanceNodeId, instanceNodeName) =
             NodeDeclarationResolver.Resolve("edge-1", node);

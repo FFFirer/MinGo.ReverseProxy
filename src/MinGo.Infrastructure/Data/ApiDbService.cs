@@ -464,26 +464,28 @@ public class ApiDbService : IApiDbService
         // 实例数/在线数由 API 层从内存注册表按声明归集，这里只出节点本体与路由引用数
         return nodes.Select(n => new DataPlaneNode
         {
+            Key = n.Key,
             Id = n.Id,
             Name = n.Name,
-            RouteCount = routeCounts.GetValueOrDefault(n.Id),
+            RouteCount = routeCounts.GetValueOrDefault(n.Key),
             CreatedAt = n.CreatedAt,
             UpdatedAt = n.UpdatedAt
         }).ToList();
     }
 
     /// <summary>
-    /// 根据ID获取节点
+    /// 根据 Key（人类可读业务标识）获取节点
     /// </summary>
-    public async Task<DataPlaneNode?> GetNodeAsync(string id)
+    public async Task<DataPlaneNode?> GetNodeAsync(string key)
     {
-        var entity = await _dbContext.DataPlaneNodes.FirstOrDefaultAsync(n => n.Id == id);
+        var entity = await _dbContext.DataPlaneNodes.FirstOrDefaultAsync(n => n.Key == key);
         if (entity == null) return null;
 
-        var routeCount = await _dbContext.Routes.CountAsync(r => r.ConnectionId == ConnectionIds.ForNode(id));
+        var routeCount = await _dbContext.Routes.CountAsync(r => r.ConnectionId == ConnectionIds.ForNode(key));
 
         return new DataPlaneNode
         {
+            Key = entity.Key,
             Id = entity.Id,
             Name = entity.Name,
             RouteCount = routeCount,
@@ -493,13 +495,18 @@ public class ApiDbService : IApiDbService
     }
 
     /// <summary>
-    /// 创建节点（ID 由后端生成）
+    /// 创建节点：Key 为调用方指定的人类可读标识（路由引用与 Agent 声明的值），
+    /// Id 为内部 GUID 标识。Key 已存在返回 null（由 API 层映射 409）。
     /// </summary>
-    public async Task<DataPlaneNode> CreateNodeAsync(string name)
+    public async Task<DataPlaneNode?> CreateNodeAsync(string key, string name)
     {
+        if (await _dbContext.DataPlaneNodes.AnyAsync(n => n.Key == key))
+            return null;
+
         var now = DateTimeOffset.UtcNow;
         var entity = new DataPlaneNodeEntity
         {
+            Key = key,
             Id = Guid.NewGuid().ToString(),
             Name = name,
             CreatedAt = now,
@@ -509,9 +516,10 @@ public class ApiDbService : IApiDbService
         await _dbContext.DataPlaneNodes.AddAsync(entity);
         await _dbContext.SaveChangesAsync();
 
-        _logger.LogInformation("Created data plane node: {NodeId} ({Name})", entity.Id, entity.Name);
+        _logger.LogInformation("Created data plane node: {NodeKey} ({Name})", entity.Key, entity.Name);
         return new DataPlaneNode
         {
+            Key = entity.Key,
             Id = entity.Id,
             Name = entity.Name,
             CreatedAt = entity.CreatedAt,
@@ -520,20 +528,21 @@ public class ApiDbService : IApiDbService
     }
 
     /// <summary>
-    /// 重命名节点；不存在返回 null
+    /// 重命名节点（只改展示名，Key 不可改）；不存在返回 null
     /// </summary>
-    public async Task<DataPlaneNode?> RenameNodeAsync(string id, string name)
+    public async Task<DataPlaneNode?> RenameNodeAsync(string key, string name)
     {
-        var entity = await _dbContext.DataPlaneNodes.FirstOrDefaultAsync(n => n.Id == id);
+        var entity = await _dbContext.DataPlaneNodes.FirstOrDefaultAsync(n => n.Key == key);
         if (entity == null) return null;
 
         entity.Name = name;
         entity.UpdatedAt = DateTimeOffset.UtcNow;
         await _dbContext.SaveChangesAsync();
 
-        _logger.LogInformation("Renamed data plane node: {NodeId} -> {Name}", id, name);
+        _logger.LogInformation("Renamed data plane node: {NodeKey} -> {Name}", key, name);
         return new DataPlaneNode
         {
+            Key = entity.Key,
             Id = entity.Id,
             Name = entity.Name,
             CreatedAt = entity.CreatedAt,
@@ -545,13 +554,13 @@ public class ApiDbService : IApiDbService
     /// 删除节点。被路由引用时拒绝（fail-closed，不级联删除）；节点不存在返回 null。
     /// 声明该节点的实例转未知态由 API 层处理（此处只删节点本体）。
     /// </summary>
-    public async Task<NodeDeleteResult?> DeleteNodeAsync(string id)
+    public async Task<NodeDeleteResult?> DeleteNodeAsync(string key)
     {
-        var entity = await _dbContext.DataPlaneNodes.FirstOrDefaultAsync(n => n.Id == id);
+        var entity = await _dbContext.DataPlaneNodes.FirstOrDefaultAsync(n => n.Key == key);
         if (entity == null) return null;
 
         var referencing = await _dbContext.Routes
-            .Where(r => r.ConnectionId == ConnectionIds.ForNode(id))
+            .Where(r => r.ConnectionId == ConnectionIds.ForNode(key))
             .Select(r => r.Name)
             .ToListAsync();
         if (referencing.Count > 0)
@@ -560,7 +569,7 @@ public class ApiDbService : IApiDbService
         _dbContext.DataPlaneNodes.Remove(entity);
         await _dbContext.SaveChangesAsync();
 
-        _logger.LogInformation("Deleted data plane node: {NodeId} ({Name})", id, entity.Name);
+        _logger.LogInformation("Deleted data plane node: {NodeKey} ({Name})", key, entity.Name);
         return new NodeDeleteResult(true, []);
     }
 
@@ -569,13 +578,14 @@ public class ApiDbService : IApiDbService
     /// </summary>
     public async Task EnsureDefaultNodeAsync()
     {
-        if (await _dbContext.DataPlaneNodes.AnyAsync(n => n.Id == ConnectionIds.DefaultNode))
+        if (await _dbContext.DataPlaneNodes.AnyAsync(n => n.Key == ConnectionIds.DefaultNode))
             return;
 
         var now = DateTimeOffset.UtcNow;
         await _dbContext.DataPlaneNodes.AddAsync(new DataPlaneNodeEntity
         {
-            Id = ConnectionIds.DefaultNode,
+            Key = ConnectionIds.DefaultNode,
+            Id = Guid.NewGuid().ToString(),
             Name = "默认节点",
             CreatedAt = now,
             UpdatedAt = now

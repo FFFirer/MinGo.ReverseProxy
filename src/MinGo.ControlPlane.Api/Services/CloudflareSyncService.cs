@@ -92,11 +92,11 @@ public sealed class CloudflareSyncService
     {
         var items = new List<ConnectionSummary>();
 
-        // 数据面节点通道（路由按 node:<NodeId> 引用，只下发给绑定到该节点的实例）
+        // 数据面节点通道（路由按 node:<Key> 引用，只下发给声明到该节点的实例）
         foreach (var node in await _apiDbService.GetNodesAsync())
         {
             items.Add(new ConnectionSummary(
-                ConnectionIds.ForNode(node.Id), node.Name, "data-plane-node", null));
+                ConnectionIds.ForNode(node.Key), node.Name, "data-plane-node", null));
         }
 
         if (!(await _config.GetAsync(ct)).IsConfigured)

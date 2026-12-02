@@ -46,8 +46,8 @@ public class DataPlaneNodesControllerTests
     {
         _db.Setup(d => d.GetNodesAsync()).ReturnsAsync(new List<DataPlaneNode>
         {
-            new() { Id = ConnectionIds.DefaultNode, Name = "默认节点" },
-            new() { Id = "edge-1", Name = "边缘" },
+            new() { Key = ConnectionIds.DefaultNode, Id = "00000000-0000-0000-0000-000000000001", Name = "默认节点" },
+            new() { Key = "edge-1", Id = "a1b2c3d4-0000-0000-0000-000000000002", Name = "边缘" },
         });
         _instances.Setup(i => i.GetInstancesAsync()).ReturnsAsync(new GatewayInstanceListResponse
         {
@@ -69,11 +69,11 @@ public class DataPlaneNodesControllerTests
         Assert.NotNull(nodes);
         Assert.Equal(2, nodes.Count);
 
-        var edge = Assert.Single(nodes, n => n.Id == "edge-1");
+        var edge = Assert.Single(nodes, n => n.Key == "edge-1");
         Assert.Equal(2, edge.InstanceCount);
         Assert.Equal(1, edge.OnlineCount);
 
-        var fallback = Assert.Single(nodes, n => n.Id == ConnectionIds.DefaultNode);
+        var fallback = Assert.Single(nodes, n => n.Key == ConnectionIds.DefaultNode);
         Assert.Equal(0, fallback.InstanceCount);
         Assert.Equal(0, fallback.OnlineCount);
     }
@@ -83,7 +83,7 @@ public class DataPlaneNodesControllerTests
     {
         _db.Setup(d => d.GetNodesAsync()).ReturnsAsync(new List<DataPlaneNode>
         {
-            new() { Id = ConnectionIds.DefaultNode, Name = "默认节点" },
+            new() { Key = ConnectionIds.DefaultNode, Id = "00000000-0000-0000-0000-000000000001", Name = "默认节点" },
         });
         _instances.Setup(i => i.GetInstancesAsync()).ReturnsAsync(new GatewayInstanceListResponse());
 
@@ -94,5 +94,117 @@ public class DataPlaneNodesControllerTests
         var node = Assert.Single(nodes!);
         Assert.Equal(0, node.InstanceCount);
         Assert.Equal(0, node.OnlineCount);
+    }
+
+    [Fact]
+    public async Task CreateNode_指定Key与名称_返回201()
+    {
+        _db.Setup(d => d.CreateNodeAsync("edge-1", "边缘")).ReturnsAsync(new DataPlaneNode
+        {
+            Key = "edge-1",
+            Id = "a1b2c3d4-0000-0000-0000-000000000002",
+            Name = "边缘",
+        });
+
+        var result = await CreateController().CreateNode(new DataPlaneNodesController.NodeCreateRequest
+        {
+            Key = " edge-1 ",
+            Name = " 边缘 ",
+        });
+
+        var created = Assert.IsType<CreatedAtActionResult>(result.Result);
+        var node = Assert.IsType<DataPlaneNode>(created.Value);
+        Assert.Equal("edge-1", node.Key);
+        Assert.Equal("边缘", node.Name);
+        _db.Verify(d => d.CreateNodeAsync("edge-1", "边缘"), Times.Once);
+    }
+
+    [Fact]
+    public async Task CreateNode_Key已存在_返回409()
+    {
+        _db.Setup(d => d.CreateNodeAsync("edge-1", "边缘")).ReturnsAsync((DataPlaneNode?)null);
+
+        var result = await CreateController().CreateNode(new DataPlaneNodesController.NodeCreateRequest
+        {
+            Key = "edge-1",
+            Name = "边缘",
+        });
+
+        Assert.IsType<ConflictObjectResult>(result.Result);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    public async Task CreateNode_Key缺失_返回400(string? key)
+    {
+        var result = await CreateController().CreateNode(new DataPlaneNodesController.NodeCreateRequest
+        {
+            Key = key,
+            Name = "边缘",
+        });
+
+        Assert.IsType<BadRequestObjectResult>(result.Result);
+        _db.Verify(d => d.CreateNodeAsync(It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+    }
+
+    [Theory]
+    [InlineData("edge 1")]
+    [InlineData("edge/1")]
+    public async Task CreateNode_Key含空白或斜杠_返回400(string key)
+    {
+        var result = await CreateController().CreateNode(new DataPlaneNodesController.NodeCreateRequest
+        {
+            Key = key,
+            Name = "边缘",
+        });
+
+        Assert.IsType<BadRequestObjectResult>(result.Result);
+        _db.Verify(d => d.CreateNodeAsync(It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task CreateNode_名称为空_返回400()
+    {
+        var result = await CreateController().CreateNode(new DataPlaneNodesController.NodeCreateRequest
+        {
+            Key = "edge-1",
+            Name = "  ",
+        });
+
+        Assert.IsType<BadRequestObjectResult>(result.Result);
+    }
+
+    [Fact]
+    public async Task RenameNode_按Key重命名_返回200()
+    {
+        _db.Setup(d => d.RenameNodeAsync("edge-1", "新名字")).ReturnsAsync(new DataPlaneNode
+        {
+            Key = "edge-1",
+            Id = "a1b2c3d4-0000-0000-0000-000000000002",
+            Name = "新名字",
+        });
+        _instances.Setup(i => i.GetInstancesAsync()).ReturnsAsync(new GatewayInstanceListResponse());
+
+        var result = await CreateController().RenameNode("edge-1",
+            new DataPlaneNodesController.NodeNameRequest { Name = " 新名字 " });
+
+        var ok = Assert.IsType<OkObjectResult>(result.Result);
+        var node = Assert.IsType<DataPlaneNode>(ok.Value);
+        Assert.Equal("edge-1", node.Key);
+        Assert.Equal("新名字", node.Name);
+        _db.Verify(d => d.RenameNodeAsync("edge-1", "新名字"), Times.Once);
+    }
+
+    [Fact]
+    public async Task RenameNode_节点不存在_返回404()
+    {
+        _db.Setup(d => d.RenameNodeAsync("ghost", "新名字")).ReturnsAsync((DataPlaneNode?)null);
+
+        var result = await CreateController().RenameNode("ghost",
+            new DataPlaneNodesController.NodeNameRequest { Name = "新名字" });
+
+        Assert.IsType<NotFoundObjectResult>(result.Result);
     }
 }

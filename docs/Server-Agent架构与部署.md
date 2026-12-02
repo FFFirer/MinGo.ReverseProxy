@@ -88,13 +88,13 @@ docker run -d --name min-go-agent \
 
 对标 Portainer 的多环境管理，把「数据面节点」做成可管理的持久资产，用于按地区/机房划分数据面；Cloudflare 隧道继续作为外部接入通道并列存在（隧道本身不落库，经 Cloudflare API 管理）。
 
-- **节点资产化**：`DataPlaneNodes` 表落库（迁移 `DataPlaneNodes`，由分组表就地改名而来）。启动时幂等确保一个默认节点（Id=`default`，名「默认节点」，不可删除、可重命名），存量 `local` 路由迁移改写为 `node:default`。节点在「接入通道」页维护（新建/重命名/删除），删除被路由引用的节点返回 409 并附引用路由清单（fail-closed，不级联）。
-- **声明归属（Agent 侧声明，控制面收集）**：实例归属节点由数据面在 `Agent:NodeId` 配置声明，每次订阅（启动/重连）随 `ConfigSubscription.node_id` 上报，控制面据此解析三态——未声明（空值）、已解析（节点存在，取节点名）、未知节点（声明了不存在的节点，实例页 danger 徽标）。声明不落库、不依赖实例身份稳定，CP/DP 重启后自动恢复，不存在「重启丢绑定」。控制台不做实例绑定操作，只展示。
+- **节点资产化**：`DataPlaneNodes` 表落库（迁移 `DataPlaneNodes`，由分组表就地改名而来）。每个节点有 **Key（人类可读业务标识，主键）**、Id（内部 GUID 唯一标识，不参与引用）与 Name（展示名，可重命名）三者：路由按 `node:<Key>` 引用，数据面 `Agent__NodeId` 也填 Key。启动时幂等确保一个默认节点（Key=`default`，名「默认节点」，不可删除、可重命名），存量 `local` 路由迁移改写为 `node:default`。节点在「接入通道」页维护（新建时同时填标识与名称，标识创建后不可改；重命名只改名称），删除被路由引用的节点返回 409 并附引用路由清单（fail-closed，不级联）。
+- **声明归属（Agent 侧声明，控制面收集）**：实例归属节点由数据面在 `Agent:NodeId` 配置声明（值填节点 Key），每次订阅（启动/重连）随 `ConfigSubscription.node_id` 上报，控制面据此解析三态——未声明（空值）、已解析（Key 存在，取节点名）、未知节点（声明了不存在的 Key，实例页 danger 徽标）。声明不落库、不依赖实例身份稳定，CP/DP 重启后自动恢复，不存在「重启丢绑定」。控制台不做实例绑定操作，只展示。
 - **未声明/未知不推送（fail-closed）**：未声明节点的实例连接后不发送初始化快照、广播时被跳过；未知节点的连接同样不推送任何配置（隧道路由不会泄漏到 fail-closed 实例）。节点删除后，声明它的实例立即转入未知态；实例改声明后由重连流程重推对应快照。
-- **隔离语义**：路由绑定 `node:<NodeId>` 时，只有声明该节点的数据面收到对应规则；绑定 Cloudflare 隧道的路由对所有声明已解析节点的数据面广播（隧道 ingress 一律回源到数据面，规则必须装在数据面）。
+- **隔离语义**：路由绑定 `node:<Key>` 时，只有声明该节点的数据面收到对应规则；绑定 Cloudflare 隧道的路由对所有声明已解析节点的数据面广播（隧道 ingress 一律回源到数据面，规则必须装在数据面）。
 - **证书随节点过滤**：快照按连接解析出的节点组装，证书只下发该节点路由引用的域名（与数据面 SNI 通配匹配同规则），私钥不跨节点；any-host 路由（空域名）回退全量下发；空快照对应空证书。
 
-迁移注意：节点引用按 Id 而非名称，重命名安全；`InstanceNodeAssignments` 分配表已随声明模型移除（迁移 `DropInstanceNodeAssignments`）；老数据面无需升级（过滤全在控制面侧，proto 新字段留空即未声明）。
+迁移注意：节点引用按 Key 而非名称，重命名安全；从旧版本（节点 Id 为 GUID）升级时，迁移 `NodeReadableKey` 自动回填 Key（取名称，重名加后缀）、把路由引用从 `node:<GUID>` 改写为 `node:<Key>`（默认节点仍为 `node:default`），无需手工调整；`InstanceNodeAssignments` 分配表已随声明模型移除（迁移 `DropInstanceNodeAssignments`）；老数据面无需升级（过滤全在控制面侧，proto 新字段留空即未声明）。
 
 ## 8. 配置键一览
 
@@ -108,7 +108,7 @@ docker run -d --name min-go-agent \
 | DP | `Agent:Name` | 空 | 控制台显示名；空则用 `Agent:Id` |
 | DP | `Agent:Version` | 程序集版本 | 覆盖上报版本 |
 | DP | `Agent:StateFile` | `/app/data/agent-id` | 身份持久化文件（需挂卷） |
-| DP | `Agent:NodeId` | 空 | 声明归属节点 Id；空=未声明（不接收配置） |
+| DP | `Agent:NodeId` | 空 | 声明归属节点的 **Key（标识）**；空=未声明（不接收配置） |
 
 ## 9. 决策记录
 

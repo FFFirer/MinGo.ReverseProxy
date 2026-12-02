@@ -64,8 +64,10 @@ public class DataPlaneNodeEntityConfiguration : IEntityTypeConfiguration<DataPla
     public void Configure(EntityTypeBuilder<DataPlaneNodeEntity> builder)
     {
         builder.ToTable("DataPlaneNodes");
-        builder.HasKey(e => e.Id);
-        builder.Property(e => e.Id).HasMaxLength(64);
+        builder.HasKey(e => e.Key);
+        builder.Property(e => e.Key).HasMaxLength(64);
+        builder.Property(e => e.Id).IsRequired().HasMaxLength(64);
+        builder.HasIndex(e => e.Id).IsUnique();
         builder.Property(e => e.Name).HasMaxLength(128);
     }
 }

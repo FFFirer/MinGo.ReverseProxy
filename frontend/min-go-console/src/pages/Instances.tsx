@@ -103,7 +103,7 @@ export default function InstancesPage() {
     : nodeFilter() === 'none' ? !i.nodeId
     : i.nodeId === nodeFilter());
 
-  const nodeName = (id?: string | null) => nodes().find(n => n.id === id)?.name;
+  const nodeName = (key?: string | null) => nodes().find(n => n.key === key)?.name;
 
   const columns: Column<GatewayInstance>[] = [
     {
@@ -290,11 +290,11 @@ export default function InstancesPage() {
               <option value="all">全部实例</option>
               <option value="none">未声明</option>
               <For each={nodes()}>{(n) => (
-                <option value={n.id}>{n.name}</option>
+                <option value={n.key}>{n.name}</option>
               )}</For>
             </select>
           </div>
-          <span class="text-xs text-secondary">节点在「接入通道」页维护；实例通过 Agent__NodeId 声明归属，未声明的实例不接收配置</span>
+          <span class="text-xs text-secondary">节点在「接入通道」页维护；实例通过 Agent__NodeId 声明归属（填节点标识），未声明的实例不接收配置</span>
         </div>
         <Table
           columns={columns}

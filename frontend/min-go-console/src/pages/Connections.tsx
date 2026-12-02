@@ -29,8 +29,8 @@ const TUNNEL_STATUS_LABELS: Record<string, string> = {
   inactive: '未启动',
 };
 
-/** 与后端 ConnectionIds.DefaultNode 一致：启动即有的默认节点，不可删除。 */
-const DEFAULT_NODE_ID = 'default';
+/** 与后端 ConnectionIds.DefaultNode 一致：启动即有的默认节点（Key），不可删除。 */
+const DEFAULT_NODE_KEY = 'default';
 
 function tunnelStatusBadge(status?: string | null) {
   if (!status) return <span class="badge badge-warning">未知</span>;
@@ -80,10 +80,10 @@ export default function ConnectionsPage() {
   onMount(load);
 
   const handleNodeDelete = async (node: DataPlaneNode) => {
-    if (node.id === DEFAULT_NODE_ID) return;
+    if (node.key === DEFAULT_NODE_KEY) return;
     if (!confirm(`确定删除节点 "${node.name}"？被路由引用的节点无法删除，声明该节点的实例将转为「节点不存在」。`)) return;
     try {
-      await api.deleteDataPlaneNode(node.id);
+      await api.deleteDataPlaneNode(node.key);
       addToast('success', `已删除节点 "${node.name}"`);
       await load();
     } catch (err) {
@@ -164,13 +164,19 @@ export default function ConnectionsPage() {
 
   const nodeColumns: Column<DataPlaneNode>[] = [
     {
+      key: 'key',
+      title: '标识',
+      mobileVisible: true,
+      cell: (n) => <span class="font-mono text-xs">{n.key}</span>,
+    },
+    {
       key: 'name',
       title: '名称',
       mobileVisible: true,
       cell: (n) => (
         <span class="font-medium inline-flex items-center gap-2">
           {n.name}
-          {n.id === DEFAULT_NODE_ID && <span class="badge badge-warning shrink-0">默认</span>}
+          {n.key === DEFAULT_NODE_KEY && <span class="badge badge-warning shrink-0">默认</span>}
         </span>
       ),
     },
@@ -201,8 +207,8 @@ export default function ConnectionsPage() {
           </button>
           <button
             class="btn-icon btn-icon-danger disabled:opacity-40 disabled:cursor-not-allowed"
-            title={n.id === DEFAULT_NODE_ID ? '默认节点不可删除' : '删除'}
-            disabled={n.id === DEFAULT_NODE_ID}
+            title={n.key === DEFAULT_NODE_KEY ? '默认节点不可删除' : '删除'}
+            disabled={n.key === DEFAULT_NODE_KEY}
             onClick={(e) => { e.stopPropagation(); handleNodeDelete(n); }}
           >
             <FaSolidTrash />
@@ -225,8 +231,8 @@ export default function ConnectionsPage() {
           <div>
             <h3 class="font-semibold">数据面节点</h3>
             <p class="text-sm text-secondary mt-1">
-              按地区/用途划分的接入通道：路由发布到节点后，只下发给声明归属该节点的实例；
-              未声明节点的实例不接收配置。实例在数据面配置 Agent__NodeId 声明归属。
+              按地区/用途划分的接入通道：路由按 node:&lt;标识&gt; 发布到节点后，只下发给声明归属该节点的实例；
+              未声明节点的实例不接收配置。实例在数据面配置 Agent__NodeId 声明归属，值填节点标识。
             </p>
           </div>
           <button class="btn btn-primary shrink-0" onClick={() => setShowCreateNode(true)}>
@@ -237,7 +243,7 @@ export default function ConnectionsPage() {
         <Table
           columns={nodeColumns}
           data={nodes()}
-          rowKey={(n) => n.id}
+          rowKey={(n) => n.key}
           emptyMessage={loading() ? '加载中...' : '暂无节点'}
         />
       </div>
@@ -324,14 +330,10 @@ export default function ConnectionsPage() {
       </Show>
 
       <Show when={showCreateNode()}>
-        <TunnelNameModal
-          title="新建数据面节点"
-          label="节点名称"
-          placeholder="例如：home-eu"
-          initialName=""
-          onSave={async (name) => {
-            await api.createDataPlaneNode(name);
-            addToast('success', `已创建节点 "${name}"`);
+        <NodeCreateModal
+          onSave={async (key, name) => {
+            await api.createDataPlaneNode(key, name);
+            addToast('success', `已创建节点 "${key}"`);
             setShowCreateNode(false);
             await load();
           }}
@@ -343,10 +345,10 @@ export default function ConnectionsPage() {
         <TunnelNameModal
           title={`重命名节点 "${renamingNode()!.name}"`}
           label="节点名称"
-          placeholder="例如：home-eu"
+          placeholder="例如：华东边缘"
           initialName={renamingNode()!.name}
           onSave={async (name) => {
-            await api.renameDataPlaneNode(renamingNode()!.id, name);
+            await api.renameDataPlaneNode(renamingNode()!.key, name);
             addToast('success', '节点已重命名');
             setRenamingNode(null);
             await load();
@@ -363,6 +365,86 @@ export default function ConnectionsPage() {
 }
 
 // ─── 名称表单 Modal ───
+
+function NodeCreateModal(props: {
+  onSave: (key: string, name: string) => Promise<void>;
+  onClose: () => void;
+}) {
+  const [key, setKey] = createSignal('');
+  const [name, setName] = createSignal('');
+  const [error, setError] = createSignal('');
+  const [submitting, setSubmitting] = createSignal(false);
+
+  const handleSubmit = async (e: Event) => {
+    e.preventDefault();
+    const k = key().trim();
+    const n = name().trim();
+    if (!k) {
+      setError('节点标识不能为空');
+      return;
+    }
+    if (/\s/.test(k) || k.includes('/')) {
+      setError('节点标识不能包含空白或斜杠');
+      return;
+    }
+    if (!n) {
+      setError('节点名称不能为空');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      await props.onSave(k, n);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div class="fixed inset-0 bg-black/50 flex items-center justify-center z-50" onClick={props.onClose}>
+      <div class="card w-full max-w-md mx-4" onClick={(e) => e.stopPropagation()}>
+        <div class="flex items-center justify-between mb-4">
+          <h3 class="font-semibold">新建数据面节点</h3>
+          <button onClick={props.onClose} class="text-secondary hover:text-gray-800 dark:hover:text-gray-200">
+            <FaSolidTimes />
+          </button>
+        </div>
+        <form onSubmit={handleSubmit} class="space-y-4">
+          <div>
+            <label class="block text-sm font-medium mb-1">节点标识</label>
+            <input
+              class="input font-mono"
+              value={key()}
+              onInput={(e) => { setKey(e.currentTarget.value); setError(''); }}
+              placeholder="例如：shanghai"
+              autofocus
+            />
+            <p class="text-xs text-secondary mt-1">
+              人类可读业务标识：路由按 node:&lt;标识&gt; 引用，数据面 Agent__NodeId 填同一个值；创建后不可修改。
+            </p>
+          </div>
+          <div>
+            <label class="block text-sm font-medium mb-1">节点名称</label>
+            <input
+              class="input"
+              value={name()}
+              onInput={(e) => { setName(e.currentTarget.value); setError(''); }}
+              placeholder="例如：上海边缘"
+            />
+          </div>
+          {error() && <p class="text-danger text-xs">{error()}</p>}
+          <div class="flex justify-end space-x-2">
+            <button type="button" class="btn btn-secondary" onClick={props.onClose}>取消</button>
+            <button type="submit" class="btn btn-primary" disabled={submitting()}>
+              {submitting() ? '保存中...' : '创建'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
 
 function TunnelNameModal(props: {
   title: string;

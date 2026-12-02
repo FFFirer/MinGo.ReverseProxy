@@ -155,3 +155,22 @@ cd frontend/min-go-console && pnpm build
 已知坑：
 - gRPC 服务文件引入 `using MinGo.Core.Models;` 会与 `MinGo.DataPlane.Grpc` 的 ClusterConfig/DestinationConfig/RouteConfig 冲突（CS0104），沿用文件既有类型别名模式解决。
 - 未做双节点数据面实测（需真实远端环境）；`Agent:NodeId` 为 DP 新增配置键，老数据面留空即未声明（fail-closed）。
+
+## 节点人类可读 Key（2026-12-02）
+
+部署实测暴露：节点创建时 Id 是随机 GUID，接入通道页只展示名称，`Agent__NodeId` 无论填名称还是 GUID 都匹配不上（「节点不存在」）。用户决策：`agent_nodeid` 改成人类可读 id，节点名称与 id 分开，GUID 保留为唯一标识但不再是主键。变更目录 `openspec/changes/node-readable-key/`。
+
+关键决策：
+- **Key/Id/Name 三字段**：`Key`（人类可读业务标识，主键，创建后不可改）= 路由 `node:<Key>` 与 `Agent__NodeId` 的引用值；`Id`（内部 GUID，唯一索引，不参与引用）；`Name`（展示名，可重命名）。`NodeDeclarationResolver` 已解析分支返回 `(node.Key, node.Key, node.Name)`。
+- **API**：`POST /api/data-plane-nodes` 收 `{key,name}`（key 空/含空白或 `/` 400，重复 409，服务端生成 GUID Id）；`PUT/DELETE /{key}` 路径参数按 Key。
+- **迁移回填**（`20261202015730_NodeReadableKey`，SQLite 主键切换经 EF 表重建，回填 Sql 插在 AddColumn 与 AddPrimaryKey 之间）：非默认行 `Key=Name`（重名按 rowid 加 `-1`/`-2` 后缀）→ 默认行 `Key='default'` → 兜底去重 → 路由 `node:<旧GUID>` 改写为 `node:<Key>`（**必须加 `EXISTS` 守卫**：孤儿引用会让子查询返回 NULL，违反 ConnectionId 非空约束导致整个迁移回滚）→ 默认行 Id 归一为固定 GUID。
+- **前端**：节点页「标识」列 + key+name 创建弹窗（key 前端预检、创建后不可改）；实例页筛选与名称解析按 key。
+
+验证状态（2026-12-02 本机）：
+- `dotnet build`：PASS，0 错误；全量单测 `dotnet test`：PASS，537/537（Core 224 + CP 167 + DP 146；新增节点控制器创建/409/400/重命名 10 例）。
+- 前端 `pnpm build`：PASS。
+- 迁移临时库实测（真实形态数据）：默认行 Key='default'+GUID Id、shanghai/s h 回填、重名 sh→sh-1、路由改写 node:shanghai、孤儿引用原样保留、隧道路由不动、唯一索引生效。
+
+已知坑：
+- EF Core SQLite 表重建不能在事务内执行，迁移日志会出现 "cannot be executed in a transaction" 警告（正常，迁移仍原子应用到重建操作粒度）。
+- 回填 Key 取自 Name：若存量节点名称含空格/斜杠或叫 "default"，Key 会带上这些字符（主键无碍，但新建 API 不允许同类 Key），兜底去重 SQL 处理了撞 default 的场景。

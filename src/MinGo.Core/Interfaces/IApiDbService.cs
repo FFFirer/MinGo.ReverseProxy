@@ -137,28 +137,28 @@ public interface IApiDbService
     Task<IReadOnlyList<DataPlaneNode>> GetNodesAsync();
 
     /// <summary>
-    /// 根据ID获取节点
+    /// 根据 Key（人类可读业务标识）获取节点
     /// </summary>
-    Task<DataPlaneNode?> GetNodeAsync(string id);
+    Task<DataPlaneNode?> GetNodeAsync(string key);
 
     /// <summary>
-    /// 创建节点（ID 由后端生成）
+    /// 创建节点（Key 由调用方指定的人类可读标识，Name 为展示名）；Key 已存在返回 null
     /// </summary>
-    Task<DataPlaneNode> CreateNodeAsync(string name);
+    Task<DataPlaneNode?> CreateNodeAsync(string key, string name);
 
     /// <summary>
-    /// 重命名节点；不存在返回 null
+    /// 重命名节点（只改展示名，Key 不可改）；不存在返回 null
     /// </summary>
-    Task<DataPlaneNode?> RenameNodeAsync(string id, string name);
+    Task<DataPlaneNode?> RenameNodeAsync(string key, string name);
 
     /// <summary>
     /// 删除节点。被路由引用时拒绝（Deleted=false 并列出引用路由名）；节点不存在返回 null。
     /// 删除后声明该节点的实例转未知态（fail-closed），由 API 层处理。
     /// </summary>
-    Task<NodeDeleteResult?> DeleteNodeAsync(string id);
+    Task<NodeDeleteResult?> DeleteNodeAsync(string key);
 
     /// <summary>
-    /// 幂等确保默认节点（Id=<see cref="ConnectionIds.DefaultNode"/>）存在
+    /// 幂等确保默认节点（Key=<see cref="ConnectionIds.DefaultNode"/>）存在
     /// </summary>
     Task EnsureDefaultNodeAsync();
 

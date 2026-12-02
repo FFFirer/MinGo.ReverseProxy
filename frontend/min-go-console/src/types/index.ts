@@ -221,6 +221,9 @@ export interface GatewayInstance {
 }
 
 export interface DataPlaneNode {
+  /** 人类可读业务标识（主键）：路由 node:<key> 与 Agent__NodeId 的引用值，创建后不可改 */
+  key: string;
+  /** 内部唯一标识（GUID），仅标识用途，不参与引用 */
   id: string;
   name: string;
   instanceCount: number;

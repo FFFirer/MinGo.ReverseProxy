@@ -99,12 +99,17 @@ public class ApiCertificateEntity
 }
 
 /// <summary>
-/// 数据面节点：可管理的接入通道资产。路由按 <c>node:&lt;Id&gt;</c> 引用，
+/// 数据面节点：可管理的接入通道资产。路由按 <c>node:&lt;Key&gt;</c> 引用，
 /// 数据面 Agent 通过 <c>Agent:NodeId</c> 声明归属，控制面连接时收集声明并据此下发节点路由。
 /// </summary>
 public class DataPlaneNodeEntity
 {
+    /// <summary>人类可读业务标识（主键）：路由通道与 Agent 声明的引用值，创建后不可改。</summary>
+    public string Key { get; set; } = string.Empty;
+
+    /// <summary>内部唯一标识（GUID），创建后恒定；Key 展示与 Name 重命名均不影响它。</summary>
     public string Id { get; set; } = string.Empty;
+
     public string Name { get; set; } = string.Empty;
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;

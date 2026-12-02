@@ -465,11 +465,16 @@ namespace MinGo.Infrastructure.Migrations
 
             modelBuilder.Entity("MinGo.Core.Entities.DataPlaneNodeEntity", b =>
                 {
-                    b.Property<string>("Id")
+                    b.Property<string>("Key")
                         .HasMaxLength(64)
                         .HasColumnType("TEXT");
 
                     b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Id")
+                        .IsRequired()
+                        .HasMaxLength(64)
                         .HasColumnType("TEXT");
 
                     b.Property<string>("Name")
@@ -480,7 +485,10 @@ namespace MinGo.Infrastructure.Migrations
                     b.Property<DateTimeOffset>("UpdatedAt")
                         .HasColumnType("TEXT");
 
-                    b.HasKey("Id");
+                    b.HasKey("Key");
+
+                    b.HasIndex("Id")
+                        .IsUnique();
 
                     b.ToTable("DataPlaneNodes", (string)null);
                 });

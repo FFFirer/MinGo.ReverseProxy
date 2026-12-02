@@ -14,14 +14,15 @@ public static class NodeDeclarationResolver
 
     /// <summary>
     /// 解析声明为 (ConnectionNodeId, InstanceNodeId, InstanceNodeName)。
+    /// 节点引用值一律使用节点 Key（人类可读业务键），GUID 内部标识不参与匹配。
     /// </summary>
-    /// <param name="declaredNodeId">归一化后的声明值（null = 未声明）。</param>
+    /// <param name="declaredNodeId">归一化后的声明值（null = 未声明），即 Agent__NodeId，语义为节点 Key。</param>
     /// <param name="node">声明值对应的节点；null = 节点不存在。</param>
     /// <returns>
-    /// ConnectionNodeId：写入连接态的节点 Id——未声明或未知节点均为 null（fail-closed）。
+    /// ConnectionNodeId：写入连接态的节点 Key——未声明或未知节点均为 null（fail-closed）。
     /// 未知节点必须保持 null：<c>DataPlaneRuleCompiler.Compile(routes, 非空)</c> 会把隧道路由
     /// 下发给任何非空目标节点，若把声明值写进连接态，隧道路由会泄漏给无归属实例。
-    /// InstanceNodeId：实例内存态记录的 Id（未知节点时保留声明值，供 UI 展示「节点不存在」徽标）。
+    /// InstanceNodeId：实例内存态记录的 Key（未知节点时保留声明值，供 UI 展示「节点不存在」徽标）。
     /// InstanceNodeName：节点展示名（未知节点为 null）。
     /// </returns>
     public static (string? ConnectionNodeId, string? InstanceNodeId, string? InstanceNodeName) Resolve(
@@ -30,7 +31,7 @@ public static class NodeDeclarationResolver
         if (declaredNodeId == null)
             return (null, null, null);
         if (node != null)
-            return (node.Id, node.Id, node.Name);
+            return (node.Key, node.Key, node.Name);
         return (null, declaredNodeId, null);
     }
 }
